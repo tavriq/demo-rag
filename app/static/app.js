@@ -14,6 +14,8 @@
   let fragmentByArticle = {};
   let lastAnswer = null;
 
+  const motion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+
   function fmtInt(value) {
     return Number(value || 0).toLocaleString("ru-RU");
   }
@@ -39,6 +41,7 @@
   }
 
   function updateCount() {
+    input.setCustomValidity("");
     const n = input.value.trim().length;
     $("char-count").textContent = n + " / " + maxChars + (n > maxChars ? " — будет обрезано" : "");
   }
@@ -48,6 +51,122 @@
     if (cls) node.className = cls;
     if (text !== undefined && text !== null) node.textContent = text;
     return node;
+  }
+
+  // ---- recorded examples (local data, never passed to ask) -------------------
+
+  const service = document.body.hasAttribute("data-service");
+  const { examples, coverage, total } = RECORDINGS;
+  const date = RECORDINGS.date.split("-").reverse().join(".");
+  const edition = RECORDINGS.edition.split("-").reverse().join(".");
+  const warning = "Редакция ТК РФ от " + edition + " могла устареть. Сверьте действующий текст.";
+  let currentRecord;
+
+  function evidenceRow(source) {
+    const row = el("details", source.read ? "source" : "source missing");
+    row.id = "source-" + source.article;
+    const summary = el("summary");
+    const status = !source.read ? "Модель не получила статью. Эту часть нужно проверить отдельно."
+      : source.cited ? "Есть в ответе и среди полученных статей." : "Модель получила статью, но не сослалась на неё.";
+    summary.append(el("span", "cite", "ст. " + source.article), el("strong", null, source.topic),
+      el("span", "state", status));
+    const link = el("a", null, "Открыть статью в КонсультантПлюс ↗");
+    link.href = source.url;
+    link.rel = "noopener noreferrer";
+    link.target = "_blank";
+    row.append(summary, el("blockquote", null, source.quote),
+      el("p", "muted", source.title + " · редакция от " + edition), link);
+    return row;
+  }
+
+  function showExcerpt(box, text, evidence) {
+    // Preserve the saved wording, including citation brackets. Open the
+    // corresponding local excerpt without replacing the record hash.
+    box.replaceChildren();
+    let start = 0;
+    for (const match of text.matchAll(/\[ст\. ([0-9.-]+)\]/g)) {
+      const article = match[1];
+      if (!evidence.some((s) => s.article === article && s.cited && s.read)) continue;
+      const button = el("button", "cite", match[0]);
+      button.type = "button";
+      button.setAttribute("aria-controls", "source-" + article);
+      button.setAttribute("aria-label", "Показать текст статьи " + article);
+      button.addEventListener("click", () => {
+        const source = $("source-" + article);
+        source.open = true;
+        source.querySelector("summary").focus();
+        source.scrollIntoView({ block: "nearest" });
+      });
+      box.append(text.slice(start, match.index), button);
+      start = match.index + match[0].length;
+    }
+    box.append(text.slice(start));
+  }
+
+  function showRecord(record) {
+    currentRecord = record;
+    $("record-date").textContent = "Запись № " + record.position + " от " + date;
+    $("record-question").textContent = record.question;
+    const [first, ...rest] = record.answer.split("\n\n");
+    const missing = record.evidence.filter((s) => !s.read);
+    $("record-gap").hidden = !missing.length;
+    $("record-gap").textContent = missing.map((s) => s.topic + " — поиск пропустил ст. " + s.article + ".").join(" ");
+    showExcerpt($("record-short"), first, record.evidence);
+    $("record-more").hidden = !rest.length;
+    $("record-more").open = false;
+    showExcerpt($("record-rest"), rest.join("\n\n"), record.evidence);
+    $("record-warning").textContent = warning;
+    const cited = record.evidence.filter((s) => s.cited && s.read);
+    $("record-copy").hidden = !cited.length;
+    $("record-copy").textContent = "Скопировать";
+    $("record-status").textContent = record.evidence.length
+      ? "Ожидаемые статьи в ответе — " + cited.length + " из " + record.evidence.length
+      : "Почему модель отказалась";
+    const sources = $("record-sources");
+    sources.replaceChildren(...record.evidence.map(evidenceRow));
+    if (!record.evidence.length) {
+      sources.append(el("p", null, "В тестовой базе только Трудовой кодекс. Для этого вопроса в разметке нет подходящей статьи. Модель не назвала ставку и не привела ссылок."));
+    }
+    const checks = $("record-checks");
+    checks.hidden = !record.numbers;
+    checks.textContent = "Код нашёл в статьях " + (record.numbers - record.missingNumbers.length) +
+      " из " + record.numbers + " чисел. Смысл ответа нужно проверить отдельно.";
+    $("record-context").open = false;
+    $("record-articles").textContent = "Статьи " + record.context.join(", ") + ". Модель " + RECORDINGS.model + ".";
+  }
+
+  $("record-more").addEventListener("toggle", () => {
+    $("record-more").querySelector("summary").textContent = $("record-more").open ? "Свернуть ответ" : "Показать весь ответ";
+  });
+  const c = coverage.citations, m = coverage.multi_citations, n = coverage.negative_refusals;
+  $("method-title").textContent = "Как проверили " + total + " ответов";
+  $("method-description").append(
+    el("p", null, "Для каждого вопроса заранее указали нужные статьи. В " + c.any + " из " + c.n +
+      " ответов есть хотя бы одна ожидаемая ссылка. Все ссылки есть в " + c.full +
+      ", часть — в " + c.partial + ", ни одной — в " + c.none + "."),
+    el("p", null, "В " + m.n + " вопросах нужны две статьи. Обе есть только в " + m.full +
+      " ответе. Совпадение ссылок не гарантирует, что модель правильно поняла закон."),
+    el("p", null, "Ещё " + n.n + " вопросов выходят за рамки базы. В " + n.pure +
+      " случаях модель только отказалась, в одном добавила текст со ссылками.")
+  );
+
+  function route() {
+    const key = location.hash.slice(1);
+    const live = service && key === "ask";
+    const active = (live || Object.hasOwn(examples, key)) ? key : "full";
+    closeCard();
+    for (const link of document.querySelectorAll(".mode-row a")) {
+      if (link.hash === "#" + active) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
+    }
+    $("archive").hidden = live;
+    $("live").hidden = !live;
+    $("service-info").hidden = !live || form.hidden;
+    if (live) {
+      if (form.hidden) loadService();
+    } else {
+      showRecord(examples[active]);
+    }
   }
 
   // ---- progress steps -------------------------------------------------------
@@ -158,12 +277,12 @@
 
   function checksText(answer) {
     const c = answer.checks || {};
-    if (answer.no_answer || !c.citations_total) return "";
+    if (!c.citations_total && !c.numbers_total) return "";
     const parts = [];
     if (c.removed && c.removed.length) {
       parts.push("убрано " + c.removed.length + " " + plural(c.removed.length, "ссылка", "ссылки", "ссылок") +
         " на статьи, которых модель не читала (ст. " + c.removed.join(", ст. ") + ")");
-    } else {
+    } else if (c.citations_total) {
       parts.push(c.citations_total + " " + plural(c.citations_total, "ссылка", "ссылки", "ссылок") +
         " — все на прочитанные статьи");
     }
@@ -176,7 +295,7 @@
           : "все " + c.numbers_total + " " + plural(c.numbers_total, "число", "числа", "чисел") + " есть в тексте статей");
       }
     }
-    return "Проверено кодом: " + parts.join(" · ");
+    return "Проверка ссылок и чисел — " + parts.join(" · ");
   }
 
   function renderAnswer(data) {
@@ -192,8 +311,14 @@
     const checks = checksText(data.answer);
     $("answer-checks").textContent = checks;
     $("answer-checks").hidden = !checks;
-    $("copy-button").hidden = data.answer.no_answer;
+    const sourced = (lastAnswer.citations || []).some((citation) => citation.found);
+    const complete = data.mode === "mock" || lastAnswer.stop_reason === "stop";
+    $("answer-title").textContent = lastAnswer.no_answer && sourced ? "Часть ответа со ссылками" : "Ответ";
+    $("copy-button").hidden = !complete || !sourced || !lastAnswer.text.trim();
+    $("copy-button").textContent = "Скопировать";
     const meta = [];
+    const editions = [...new Set((data.articles || []).map((a) => a.edition_date).filter(Boolean))];
+    if (editions.length) meta.push("редакция ТК РФ от " + editions.join(", "));
     if (data.mode === "live" && data.cached) {
       meta.push("модель " + data.model);
       meta.push("ответ из кэша" + (data.cached_at ? " от " + data.cached_at.slice(0, 10) : "") + ", бесплатно");
@@ -285,7 +410,8 @@
     if (!resp.ok || !resp.body || !resp.body.getReader) {
       let data = {};
       try { data = await resp.json(); } catch (_) { data = {}; }
-      if (resp.ok) return askJson(question); // no stream support: ask again as JSON (free from the cache)
+      // Never replay a POST. The server may already have spent tokens.
+      if (resp.ok) throw new Error("Missing stream");
       onError(data, resp.status);
       return;
     }
@@ -304,7 +430,7 @@
       done: (data) => { finished = true; setStep("check"); onDone(data); },
       error: (data) => { finished = true; onError(data, data.status); },
     });
-    if (!finished) showNotice("Соединение оборвалось, попробуйте ещё раз.");
+    if (!finished) throw new Error("Interrupted stream");
   }
 
   async function askJson(question) {
@@ -316,19 +442,25 @@
     let data = {};
     try { data = await resp.json(); } catch (_) { data = {}; }
     if (!resp.ok) onError(data, resp.status);
+    else if (!data.answer) throw new Error("Missing answer");
     else onDone(data);
   }
 
   async function ask(question) {
     button.disabled = true;
+    input.readOnly = true;
+    lastAnswer = null;
+    $("copy-button").hidden = true;
+    $("answer-title").textContent = "Ответ";
+    $("prompts").open = false;
     button.textContent = "Думаю…";
     closeCard();
     $("result").hidden = false;
     showNotice("");
     resetSteps();
     setStep("search");
-    // on a phone the examples push the result below the fold: bring the progress into view
-    if (!window.matchMedia("(min-width: 640px)").matches) $("steps").scrollIntoView({ behavior: "smooth", block: "start" });
+    // Keep progress visible on a phone.
+    if (!window.matchMedia("(min-width: 640px)").matches) $("steps").scrollIntoView({ behavior: motion(), block: "start" });
     $("answer-block").hidden = true;
     $("articles-block").hidden = true;
     $("fragments-block").hidden = true;
@@ -337,10 +469,12 @@
       else await askJson(question);
     } catch (err) {
       $("steps").hidden = true;
-      showNotice("Сервер недоступен, попробуйте позже.");
+      $("answer-block").hidden = true;
+      showNotice("Не удалось получить ответ целиком. Запрос не повторялся.");
     } finally {
       button.disabled = false;
-      button.textContent = "Спросить";
+      input.readOnly = false;
+      button.textContent = "Отправить вопрос";
     }
   }
 
@@ -348,7 +482,10 @@
 
   const card = $("cite-card");
 
+  let citeOpener;
+
   function closeCard() {
+    if (!card.hidden && card.contains(document.activeElement)) citeOpener?.focus({ preventScroll: true });
     card.hidden = true;
   }
 
@@ -373,6 +510,7 @@
     const toFragment = $("cite-fragment");
     toFragment.hidden = !(frag && frag.anchor);
     if (frag) toFragment.dataset.anchor = frag.anchor;
+    citeOpener = link;
     card.hidden = false;
     if (window.matchMedia("(min-width: 640px)").matches) {
       const r = link.getBoundingClientRect();
@@ -380,12 +518,12 @@
       const left = Math.min(Math.max(8, r.left + window.scrollX), window.scrollX + document.documentElement.clientWidth - width - 8);
       card.style.left = left + "px";
       card.style.top = (r.bottom + window.scrollY + 6) + "px";
-      card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      card.scrollIntoView({ block: "nearest", behavior: motion() });
     } else {
       card.style.left = "";
       card.style.top = "";
     }
-    source.focus({ preventScroll: true });
+    (source.hidden ? $("cite-close") : source).focus({ preventScroll: true });
     return true;
   }
 
@@ -408,74 +546,129 @@
     const target = document.getElementById(event.currentTarget.dataset.anchor);
     if (!target) return;
     target.open = true;
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    target.querySelector("summary").focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: motion(), block: "start" });
     target.classList.add("flash");
     setTimeout(() => target.classList.remove("flash"), 1200);
   });
 
   // ---- copy -----------------------------------------------------------------
 
-  $("copy-button").addEventListener("click", async () => {
-    if (!lastAnswer) return;
+  const copyTimers = new WeakMap();
+  async function copy(btn, lines) {
+    const owner = btn === $("record-copy") ? currentRecord : lastAnswer;
+    let label;
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      label = "Скопировано";
+    } catch (_) {
+      label = "Не удалось";
+    }
+    if (owner !== (btn === $("record-copy") ? currentRecord : lastAnswer)) return;
+    clearTimeout(copyTimers.get(btn));
+    btn.textContent = label;
+    copyTimers.set(btn, setTimeout(() => { btn.textContent = "Скопировать"; }, 1500));
+  }
+
+  $("record-copy").addEventListener("click", (event) => {
+    if (!currentRecord || event.currentTarget.hidden) return;
+    const lines = ["Запись от " + date + ". " + warning, currentRecord.question, "", currentRecord.answer, ""];
+    for (const s of currentRecord.evidence) {
+      lines.push((s.cited ? "В ответе" : "Пропущено") + " — ст. " + s.article + " ТК РФ, " + s.topic + " — " + s.url);
+    }
+    copy(event.currentTarget, lines);
+  });
+
+  $("copy-button").addEventListener("click", (event) => {
+    if (!lastAnswer || event.currentTarget.hidden) return;
     const lines = [lastAnswer.text];
+    const editions = [...new Set(Object.values(articlesByNumber).map((a) => a.edition_date).filter(Boolean))];
+    if (editions.length) lines.unshift("Редакция ТК РФ от " + editions.join(", ") + " могла устареть.", "");
     const cited = (lastAnswer.citations || []).filter((c) => c.found && c.source_url);
     if (cited.length) {
       lines.push("", "Статьи:");
       for (const c of cited) lines.push("ст. " + c.article + " ТК РФ — " + c.source_url);
     }
-    const btn = $("copy-button");
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      btn.textContent = "Скопировано";
-    } catch (_) {
-      btn.textContent = "Не удалось";
-    }
-    setTimeout(() => { btn.textContent = "Скопировать"; }, 1500);
+    copy(event.currentTarget, lines);
   });
 
   // ---- form -----------------------------------------------------------------
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!service || $("live").hidden || form.hidden || button.disabled) return;
     const q = input.value.trim();
     if (!q) {
-      showNotice("Введите вопрос.");
-      $("result").hidden = false;
+      input.setCustomValidity("Введите вопрос.");
+      input.reportValidity();
       return;
     }
     ask(q);
   });
 
-  input.addEventListener("input", updateCount);
+  function editQuestion() {
+    updateCount();
+    if (button.disabled) return;
+    closeCard();
+    lastAnswer = null;
+    $("result").hidden = true;
+    $("copy-button").hidden = true;
+  }
+
+  input.addEventListener("input", editQuestion);
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (!event.repeat && !button.disabled) form.requestSubmit();
+    }
   });
 
   $("examples").addEventListener("click", (event) => {
     const chip = event.target.closest(".chip");
-    if (!chip) return;
+    if (!chip || button.disabled) return;
     input.value = chip.textContent;
-    updateCount();
-    form.requestSubmit();
+    editQuestion();
+    $("prompts").open = false;
+    input.focus();
   });
 
-  fetch("/api/health")
-    .then((r) => r.json())
-    .then((h) => {
+  $("retry-health").addEventListener("click", loadService);
+  let checking = false;
+  async function loadService() {
+    if (checking) return;
+    checking = true;
+    $("retry-health").hidden = true;
+    $("live-mode").textContent = "Проверяем доступность сервиса…";
+    const error = $("status-error");
+    error.hidden = true;
+    try {
+      const response = await fetch("/api/health");
+      if (!response.ok) throw new Error();
+      const h = await response.json();
+      if (h.status !== "ok" || !["live", "mock"].includes(h.mode)) throw new Error();
       $("mock-banner").hidden = h.mode !== "mock";
+      $("live-mode").textContent = h.mode === "mock"
+        ? "Кнопка «Отправить вопрос» запускает поиск."
+        : "Кнопка «Отправить вопрос» отправит текст на сервер. Если ответа нет в кэше, сервис передаст вопрос модели и потратит токены.";
       setBudget(h.budget);
-      if (h.max_question_chars) {
-        maxChars = h.max_question_chars;
-        $("max-chars").textContent = String(maxChars);
-        updateCount();
-      }
-      if (h.status !== "ok") {
-        const box = $("status-error");
-        box.textContent = h.error || "Сервис работает не полностью.";
-        box.hidden = false;
-      }
-    })
-    .catch(() => {});
+      maxChars = h.max_question_chars || maxChars;
+      $("max-chars").textContent = String(maxChars);
+      updateCount();
+      form.hidden = false;
+      button.disabled = false;
+      $("service-info").hidden = $("live").hidden;
+    } catch (_) {
+      $("live-mode").textContent = "";
+      error.textContent = "Сервис сейчас недоступен. Записи по-прежнему можно смотреть.";
+      error.hidden = false;
+      $("retry-health").hidden = false;
+    } finally {
+      checking = false;
+    }
+  }
 
-  updateCount();
+  $("ask-link").hidden = $("evals-link").hidden = !service;
+  $("static-mode").hidden = service;
+  window.addEventListener("hashchange", route);
+  route();
 })();

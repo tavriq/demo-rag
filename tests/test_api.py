@@ -372,3 +372,40 @@ def test_stream_endpoint_reports_errors_as_events(make_client, fake_llm_factory)
     limited = _sse(client.post("/api/ask/stream", json={"question": "отпуск 2"}).text)
     assert limited == [("error", limited[0][1])] and limited[0][1]["status"] == 429
     assert client.post("/api/ask/stream", json={"question": "   "}).status_code == 400
+
+
+def test_archive_assets_and_service_are_separate(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory()
+    client = make_client(generator=gen, warm_cache=False)
+    page = client.get("/").text
+    static = client.get("/static/index.html").text
+    assert "<body data-service>" in page and "data-service" not in static
+    for name in ("app.js", "records.js", "app.css"):
+        assert f'="./{name}"' in static and f'="/static/{name}"' in page
+        assert client.get(f"/static/{name}").status_code == 200
+    assert all(f'href="#{key}"' in page for key in ("full", "partial", "refusal", "ask"))
+    assert gateway.calls == []
+
+
+def test_mixed_answer_preserves_checks_and_links_in_stream_and_cache(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory(text="В базе нет ответа на другую часть. Срок 2 недели [ст. 80].")
+    client = make_client(generator=gen, warm_cache=False)
+    question = {"question": "Статья 80"}
+    status, data = _sse(client.post("/api/ask/stream", json=question).text)[-1]
+    assert status == "done"
+    cached = client.post("/api/ask", json=question).json()
+    assert cached["cached"] and len(gateway.calls) == 1
+    for result in (data, cached):
+        answer = result["answer"]
+        assert answer["no_answer"] and answer["checks"]["numbers_found"] == 1
+        assert answer["citations"][0]["found"] and answer["citations"][0]["article"] == "80"
+
+
+def test_multi_article_query_keeps_its_own_cache(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory(text="Ответ [ст. 81] [ст. 115].")
+    client = make_client(generator=gen, warm_cache=False)
+    payload = {"question": "Статьи 81, 115", "top_k": 2}
+    response = client.post("/api/ask", json=payload).json()
+    assert [a["article"] for a in response["articles"]] == ["81", "115"]
+    assert client.post("/api/ask", json=payload).json()["cached"]
+    assert len(gateway.calls) == 1

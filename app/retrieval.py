@@ -4,6 +4,7 @@ plus the article-number router (app/router.py) on top of any mode."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import zip_longest
 
 import numpy as np
 
@@ -90,17 +91,20 @@ class Retriever:
         order = np.argsort(-scores, kind="stable")[: self.candidates]
         return [int(i) for i in order], scores
 
+    def named_articles(self, query: str) -> list[str]:
+        return find_article_refs(query, self._articles) if self.article_router else []
+
     def pinned_chunks(self, query: str, fused_order: list[int]) -> list[int]:
         """Chunks of the articles named in the query: best-ranked first, then in part order."""
-        if not self.article_router:
-            return []
         position = {item: pos for pos, item in enumerate(fused_order)}
-        pinned: list[int] = []
-        for article in find_article_refs(query, self._articles):
+        groups: list[list[int]] = []
+        for article in self.named_articles(query):
             chunks = self._chunks_by_article[article]
             ordered = sorted(chunks, key=lambda i: (position.get(i, len(position)), self.index.chunks[i].part))
-            pinned.extend(ordered[:ROUTER_MAX_FRAGMENTS])
-        return pinned
+            groups.append(ordered[:ROUTER_MAX_FRAGMENTS])
+        # A small top_k should cover the other named articles before spending
+        # several slots on the same one. Within each article keep its ranking.
+        return [i for group in zip_longest(*groups) for i in group if i is not None]
 
     def search(self, query: str, top_k: int = 5, mode: str | None = None) -> list[SearchHit]:
         mode = mode or self.mode

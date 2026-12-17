@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -304,7 +304,12 @@ def create_app(
         started = time.perf_counter()
         base = {"question": question, "truncated": truncated, "max_question_chars": settings.max_question_chars}
         live = generator.mode == "live"
-        cache_key = AnswerCache.make_key(question, top_k, config_fingerprint) if live else None
+        # Only queries with multiple named articles changed their pinned order.
+        # Keep existing cached answers for every other query, including warm-up.
+        cache_version = config_fingerprint
+        if live and len(retriever.named_articles(question)) > 1:
+            cache_version += "-round-robin"
+        cache_key = AnswerCache.make_key(question, top_k, cache_version) if live else None
         cached = cache.get(cache_key) if cache_key else None
         paid = live and cached is None
         decision = guard.check_and_reserve(client_key, _estimate(question, top_k) if paid else 0, charge=paid)
@@ -425,7 +430,7 @@ def create_app(
         }, None)
 
     def warm_up_cache() -> None:
-        """Answer the example questions once, so clicks on them are free and survive budget exhaustion."""
+        """Optionally precompute form suggestions at startup. Archive browsing never calls this."""
         for example in ui_examples():
             question = " ".join(example.split())[: settings.max_question_chars]
             try:
@@ -436,7 +441,10 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     def index_page():
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+        # A plain copy of static/ is a self-contained, read-only archive.
+        # Only the application advertises a question endpoint.
+        page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(page.replace('="./', '="/static/').replace("<body>", "<body data-service>"))
 
     @app.get("/api/health")
     def health():

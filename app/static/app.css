@@ -315,3 +315,116 @@ thead th { font-size: 0.88rem; color: var(--muted); }
 /* кто сделал: ссылка на tavriq.ru */
 .by { margin: 0 0 12px; font-size: 0.88rem; color: var(--muted); }
 .by a { color: inherit; }
+
+/* The archive and the request form have separate navigation and state. */
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+summary { cursor: pointer; }
+.mode-row, #modes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mode-row { justify-content: space-between; gap: 8px; }
+.mode-row a {
+  font-size: 0.94rem;
+  font-weight: 550;
+  padding: 10px 15px;
+  min-height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+.mode-row a:hover { border-color: var(--accent); }
+.mode-row a[aria-current] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+#ask-link:not([aria-current]) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: transparent;
+}
+.archive-note { margin: 10px 0 16px; }
+.record {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.record > * { padding: 16px 20px; }
+.record > * + * { border-top: 1px solid var(--border); }
+.record h2 { margin: 6px 0 0; line-height: 1.4; }
+.record h3, .record p { margin: 0; }
+.record p + p { margin-top: 8px; }
+.record .answer-head { align-items: center; margin-bottom: 8px; }
+.record .muted, #static-mode { font-size: 0.875rem; }
+#record-short, #record-rest { white-space: pre-line; }
+#record-rest { margin: 0 0 12px; }
+.ghost, .chip { min-height: 40px; }
+.ghost:hover, .chip:hover { border-color: var(--accent); }
+.record summary, .method summary, #prompts summary {
+  color: var(--accent);
+  padding: 10px 0;
+  font-size: 0.94rem;
+  min-height: 44px;
+}
+#record-context summary { padding-bottom: 4px; }
+#record-context p { margin-bottom: 4px; }
+.evidence h3 { margin-bottom: 6px; }
+.evidence .source { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.source summary { padding: 0; min-height: 0; color: var(--text); }
+.source .cite { display: inline-block; font-size: 0.95em; color: var(--accent); margin-right: 5px; }
+.source strong { font-weight: 600; }
+.source .state { display: block; margin: 4px 0 0 1.1em; }
+.source.missing {
+  margin: 8px 0;
+  padding: 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: 8px;
+  background: var(--warn-bg);
+}
+.source blockquote {
+  margin: 10px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+  font-size: 0.94rem;
+}
+.source a { display: inline-block; padding: 5px 0; font-size: 0.92rem; }
+#record-checks { margin-top: 10px; }
+.method { margin-top: 10px; }
+.method p { margin: 0 0 8px; }
+#prompts { margin-top: 6px; }
+#prompts .examples { margin: 0 0 12px; }
+@media (max-width: 520px) {
+  .wrap { padding-top: 18px; }
+  .mode-row { gap: 4px; }
+  #modes { flex: 1 1 100%; display: grid; grid-template-columns: auto 1fr auto; text-align: center; }
+  .mode-row a { padding: 10px; font-size: 0.9rem; }
+  #ask-link { margin: 4px 0; width: 100%; text-align: center; }
+  .record > * { padding: 14px; }
+  .record h2 { font-size: 1.08rem; }
+  .record .ghost { padding: 5px 8px; }
+  .record .answer-head { gap: 6px; flex-wrap: wrap; }
+  .source .state { margin-left: 0; }
+  .foot { margin-top: 20px; }
+}
+#record-gap {
+  background: var(--warn-bg);
+  border-left: 3px solid var(--warn-border);
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  font-size: 0.94rem;
+}
+.record button.cite {
+  border: 0;
+  font-family: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  min-height: 26px;
+}
+.record button.cite:hover { text-decoration: underline; }

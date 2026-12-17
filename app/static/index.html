@@ -4,65 +4,118 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RAG по Трудовому кодексу</title>
-<meta name="description" content="Демо: поиск по Трудовому кодексу РФ и ответы модели со ссылками на статьи, проверенными кодом.">
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<meta name="description" content="Три записи ответов по ТК РФ. Сверьте ссылки модели с текстом статей и посмотрите, какой источник пропустил поиск.">
+<link rel="stylesheet" href="./app.css">
+<script src="./records.js" defer></script>
+<script src="./app.js" defer></script>
 </head>
 <body>
 <main class="wrap">
-  <p class="by">Сделал <a href="https://tavriq.ru/?r=d">Александр — внедрение ИИ и автоматизации</a> · <a href="https://tavriq.ru/?r=d#contact">написать</a></p>
   <header class="top">
     <h1>Вопрос по Трудовому кодексу РФ</h1>
-    <p class="lead">Поиск по смыслу находит нужные места в кодексе. Модель читает эти статьи целиком (длинные — найденные части с соседними) и отвечает только по ним, со ссылкой на статью у каждого утверждения. Потом код проверяет ответ: ссылки только на прочитанные статьи, числа есть в тексте статей.</p>
+    <p class="lead">Сверьте ответ модели с текстом статей.</p>
   </header>
-  <div id="mock-banner" class="banner" hidden>
-    Демо-режим без ключа: поиск работает, вместо ответа модели показаны найденные фрагменты.
+  <noscript>Для просмотра записей и проверки источников включите JavaScript.</noscript>
+  <div class="mode-row">
+    <nav id="modes" aria-label="Записи ответов">
+      <a href="#full">Ответ</a>
+      <a href="#partial">Часть ответа</a>
+      <a href="#refusal">Отказ</a>
+    </nav>
+    <a href="#ask" id="ask-link" hidden>Свой вопрос</a>
   </div>
-  <div id="status-error" class="banner banner-error" hidden></div>
-  <form id="ask-form" class="ask" autocomplete="off">
-    <label for="question" class="sr-only">Вопрос</label>
-    <textarea id="question" name="question" rows="3" maxlength="2000"
-      placeholder="Например: За сколько нужно предупредить работодателя об увольнении по собственному желанию?"></textarea>
-    <div class="ask-row">
-      <span id="char-count" class="muted">0 / 500</span>
-      <button type="submit" id="ask-button">Спросить</button>
-    </div>
-    <div class="examples" id="examples">
-      <span class="muted">Примеры:</span>
-      <button type="button" class="chip">Сколько дней ежегодного оплачиваемого отпуска положено?</button>
-      <button type="button" class="chip">Какой может быть срок испытания при приёме на работу?</button>
-      <button type="button" class="chip">Когда должны выплатить окончательный расчёт при увольнении?</button>
-      <button type="button" class="chip">Можно ли уволить сотрудника на больничном?</button>
-      <button type="button" class="chip">Как оплачивается работа в выходной день?</button>
-      <button type="button" class="chip">Сколько часов сверхурочной работы допускается в год?</button>
-    </div>
-  </form>
-  <section id="result" class="result" hidden aria-live="polite">
-    <ol id="steps" class="steps" hidden>
-      <li data-step="search">Поиск по кодексу</li>
-      <li data-step="read">Модель читает статьи</li>
-      <li data-step="write">Пишет ответ</li>
-      <li data-step="check">Код проверяет ссылки и числа</li>
-    </ol>
-    <div id="notice" class="notice" hidden></div>
-    <div id="answer-block" hidden>
-      <div class="answer-head">
-        <h2>Ответ</h2>
-        <button type="button" id="copy-button" class="ghost" hidden>Скопировать</button>
+  <section id="archive" aria-labelledby="record-question">
+    <p class="muted archive-note">Просмотр записей не расходует токены.</p>
+    <article class="record">
+      <header>
+        <p id="record-date" class="muted"></p>
+        <h2 id="record-question" aria-live="polite"></h2>
+        <p id="record-gap" hidden></p>
+      </header>
+      <div class="record-body">
+        <div class="answer-head">
+          <h3>Ответ модели</h3>
+          <button type="button" class="ghost" id="record-copy" aria-live="polite" hidden>Скопировать</button>
+        </div>
+        <p class="muted" id="record-warning"></p>
+        <p id="record-short"></p>
+        <details id="record-more">
+          <summary>Показать весь ответ</summary>
+          <p id="record-rest"></p>
+        </details>
       </div>
-      <div id="answer" class="answer"></div>
-      <p id="answer-checks" class="checks" hidden></p>
-      <p id="answer-meta" class="muted"></p>
+      <section class="evidence" aria-labelledby="record-status">
+        <h3 id="record-status"></h3>
+        <div id="record-sources"></div>
+        <p id="record-checks" class="muted" hidden></p>
+        <details id="record-context">
+          <summary>Какие статьи получила модель</summary>
+          <p id="record-articles"></p>
+        </details>
+      </section>
+    </article>
+    <details class="method">
+      <summary id="method-title">Проверка всех записей</summary>
+      <div id="method-description"></div>
+    </details>
+    <p id="static-mode" class="muted">В этой копии доступны только записи.</p>
+  </section>
+  <section id="live" aria-labelledby="live-title" hidden>
+    <h2 id="live-title">Свой вопрос</h2>
+    <p id="live-mode">Проверяем доступность сервиса…</p>
+    <p class="muted">Не указывайте личные данные. Текст кодекса может устареть. Ответ модели не заменяет юридическую консультацию.</p>
+    <div id="mock-banner" class="banner" hidden>
+      Демо-режим без ключа: поиск работает, вместо ответа модели показаны найденные фрагменты.
     </div>
-    <div id="articles-block" hidden>
-      <h2>Что прочитала модель</h2>
-      <ul id="articles" class="articles"></ul>
-    </div>
-    <div id="fragments-block" hidden>
-      <h2>Найденные фрагменты</h2>
-      <p class="muted">Так поиск видит кодекс: куски статей до 350 символов. Справа — место фрагмента в выдаче и его близость к вопросу (косинус, чем ближе к 1, тем ближе по смыслу).</p>
-      <div id="fragments"></div>
-    </div>
+    <div id="status-error" class="banner banner-error" role="status" hidden></div>
+    <button id="retry-health" class="ghost" type="button" hidden>Проверить ещё раз</button>
+    <form id="ask-form" class="ask" autocomplete="off" hidden>
+      <label for="question" class="sr-only">Вопрос</label>
+      <textarea id="question" name="question" rows="3" aria-describedby="char-count live-mode" maxlength="2000"
+        placeholder="Например: За сколько нужно предупредить работодателя об увольнении по собственному желанию?"></textarea>
+      <div class="ask-row">
+        <span id="char-count" class="muted">0 / 500</span>
+        <button type="submit" id="ask-button" disabled>Отправить вопрос</button>
+      </div>
+      <details id="prompts">
+        <summary>Подставить пример без отправки</summary>
+        <div class="examples" id="examples">
+          <button type="button" class="chip">Сколько дней ежегодного оплачиваемого отпуска положено?</button>
+          <button type="button" class="chip">Какой может быть срок испытания при приёме на работу?</button>
+          <button type="button" class="chip">Когда должны выплатить окончательный расчёт при увольнении?</button>
+          <button type="button" class="chip">Можно ли уволить сотрудника на больничном?</button>
+          <button type="button" class="chip">Как оплачивается работа в выходной день?</button>
+          <button type="button" class="chip">Сколько часов сверхурочной работы допускается в год?</button>
+        </div>
+      </details>
+    </form>
+    <section id="result" class="result" hidden aria-live="polite">
+      <ol id="steps" class="steps" hidden>
+        <li data-step="search">Поиск по кодексу</li>
+        <li data-step="read">Модель читает статьи</li>
+        <li data-step="write">Пишет ответ</li>
+        <li data-step="check">Код проверяет ссылки и числа</li>
+      </ol>
+      <div id="notice" class="notice" hidden></div>
+      <div id="answer-block" hidden>
+        <div class="answer-head">
+          <h2 id="answer-title">Ответ</h2>
+          <button type="button" id="copy-button" class="ghost" aria-live="polite" hidden>Скопировать</button>
+        </div>
+        <div id="answer" class="answer"></div>
+        <p id="answer-checks" class="checks" hidden></p>
+        <p id="answer-meta" class="muted"></p>
+      </div>
+      <div id="articles-block" hidden>
+        <h2>Что прочитала модель</h2>
+        <ul id="articles" class="articles"></ul>
+      </div>
+      <div id="fragments-block" hidden>
+        <h2>Найденные фрагменты</h2>
+        <p class="muted">Так поиск видит кодекс: куски статей до 350 символов. Справа — место фрагмента в выдаче и его близость к вопросу (косинус, чем ближе к 1, тем ближе по смыслу).</p>
+        <div id="fragments"></div>
+      </div>
+    </section>
   </section>
   <div id="cite-card" class="cite-card" role="dialog" aria-modal="false" aria-labelledby="cite-title" hidden>
     <button type="button" class="cite-close" id="cite-close" aria-label="Закрыть">×</button>
@@ -76,11 +129,13 @@
     </p>
   </div>
   <footer class="foot">
-    <p id="budget" class="budget">Токенов сегодня: —</p>
-    <p class="muted">Лимиты демо: дневной лимит токенов на ответы модели, не больше <span id="rate-limit">10</span> вопросов в час с одного адреса и <span id="hourly-limit">100&nbsp;000</span> токенов в час на всех посетителей. Повторный вопрос отвечается из кэша и токенов не тратит. Вопрос обрезается до <span id="max-chars">500</span> символов.</p>
-    <p><a href="/evals">Метрики качества (evals)</a></p>
-    <p class="disclaimer">Это не юридическая консультация. Тексты статей могут отставать от действующей редакции — сверяйтесь с первоисточником.</p>
-    <p class="muted">Автор: tavriq</p>
+    <div id="service-info" hidden>
+      <p id="budget" class="budget">Токенов сегодня: —</p>
+      <p class="muted">Лимиты демо: дневной лимит токенов на ответы модели, не больше <span id="rate-limit">10</span> вопросов в час с одного адреса и <span id="hourly-limit">100&nbsp;000</span> токенов в час на всех посетителей. Если ответ есть в кэше, повторный запрос не тратит токены. Вопрос обрезается до <span id="max-chars">500</span> символов.</p>
+    </div>
+    <p id="evals-link" hidden><a href="/evals">Метрики поиска и ответов</a></p>
+    <p class="disclaimer">Демо показывает работу поиска. Это не юридическая консультация.</p>
+    <p class="by">Сделал <a href="https://tavriq.ru/?r=d">Александр — внедрение ИИ и автоматизации</a> · <a href="https://tavriq.ru/?r=d#contact">написать</a></p>
   </footer>
 </main>
 </body>

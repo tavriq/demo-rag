@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 
+from app.metrics import coverage_labels, coverage_text
 from app.fmt import dec, num, pct, plural_ru
 from app.llm import ARTICLE_NUMBER_RE, CITATION_RE
 
@@ -188,7 +189,7 @@ def render_evals_page(latest: dict | None) -> str:
     labels = {"bm25": "BM25", "dense": "Dense (e5-small)", "hybrid": "Гибрид (RRF)"}
     router = config.get("article_router")
     out.append(
-        "<p class=\"muted\">Фрагмент до {chunk} символов. Эмбеддинги: <code>{model}</code>, в модель уходит {k} "
+        "<p class=\"muted\">Фрагмент до {chunk} символов. Эмбеддинги: <code>{model}</code>, для отбора статей используется до {k} "
         "фрагментов, кандидатов на каждый поиск {cand}, RRF k={rrf}, веса BM25 : dense {wb} : {wd}. "
         "Режим поиска демо: <strong>{main}</strong>{router}. "
         "Платформа прогона: {plat}. Negative-вопросы в hit@k не входят. Статья засчитывается по лучшему "
@@ -262,19 +263,24 @@ def render_evals_page(latest: dict | None) -> str:
     ctx = retrieval.get("context")
     multi = retrieval.get("multi_article")
     if ctx or (multi and multi.get("n")):
-        out.append("<h3>Что реально получает модель</h3><ul>")
+        stage = "после ограничения объёма" if (ctx or {}).get("after_budget") else "до ограничения объёма"
+        out.append(f"<h3>Отбор статей {stage}</h3><ul>")
         if ctx:
             out.append(
-                "<li>Нужная статья среди {k} фрагментов, которые уходят в модель: <strong>{hit}</strong> "
-                "(n={n}). Эти фрагменты взяты в среднем из {avg} статьи, минимум из {mn}.</li>".format(
+                "<li>Хотя бы одна ожидаемая статья при отборе по {k} фрагментам — <strong>{hit}</strong> "
+                "(n={n}). В выборке в среднем {avg} статьи, минимум {mn}.</li>".format(
                     k=esc(ctx.get("top_k")), hit=_pct(ctx.get("hit")), n=esc(ctx.get("n")),
                     avg=esc(_num(ctx.get("distinct_articles_avg"), 1)), mn=esc(ctx.get("distinct_articles_min")),
                 )
             )
+            if ctx.get("coverage", {}).get("n"):
+                out.append("<li>Охват в контексте — " + esc(coverage_text(ctx["coverage"])) + "</li>")
         if multi and multi.get("n"):
+            if multi.get("coverage"):
+                out.append("<li>Охват в составных вопросах — " + esc(coverage_text(multi["coverage"])) + "</li>")
             out.append(
                 "<li>Вопросы на две статьи (n={n}): хотя бы одна в top-5 статей — {any5}, обе в top-5 статей — "
-                "<strong>{all5}</strong>, обе среди фрагментов для модели — <strong>{allctx}</strong>.</li>".format(
+                "<strong>{all5}</strong>, обе в отборе — <strong>{allctx}</strong>.</li>".format(
                     n=esc(multi.get("n")), any5=_pct(multi.get("any@5")), all5=_pct(multi.get("all@5")),
                     allctx=_pct(multi.get("all_in_context")),
                 )
@@ -316,6 +322,10 @@ def render_evals_page(latest: dict | None) -> str:
     answers = latest.get("answers") or {}
     out.append("<h2>Ответы модели</h2>")
     if answers.get("status") in ("ok", "partial"):
+        out.append('<p>Охват показывает совпадение номеров статей с разметкой. Смысл ответа нужно '
+                   'проверять отдельно. У частичного ответа вместе с цитатой может быть фраза '
+                   '«в базе нет ответа». Чистый отказ содержит только стандартную фразу и, возможно, '
+                   'предупреждение о консультации.</p>')
         model = esc(answers.get("model"))
         if answers.get("reasoning_effort"):
             model += f", reasoning_effort {esc(answers.get('reasoning_effort'))}"
@@ -330,10 +340,11 @@ def render_evals_page(latest: dict | None) -> str:
             ("Модель", model),
             ("Вопросов", "{n} (с ответом в кодексе {p}, без ответа {g})".format(
                 n=esc(answers.get("n")), p=esc(answers.get("n_positive")), g=esc(answers.get("n_negative")))),
-            ("Ответ ссылается на ожидаемую статью", _pct(answers.get("citation_hit_rate"))),
-            ("Ложный отказ, хотя ответ в кодексе есть", _pct(answers.get("false_no_answer_rate"))),
-            ("Корректный отказ на вопросах без ответа", _pct(answers.get("negative_refusal_rate"))),
-            ("Ответы без единой ссылки (отказы не считаются)", _pct(answers.get("uncited_answer_rate"))),
+            *((label, esc(value)) for label, value in coverage_labels(answers)),
+            ("Есть хотя бы одна ожидаемая ссылка до проверки", _pct(answers.get("citation_hit_rate"))),
+            ("Маркер отказа на вопросах с ответом в корпусе", _pct(answers.get("false_no_answer_rate"))),
+            ("Маркер отказа на вопросах вне корпуса", _pct(answers.get("negative_refusal_rate"))),
+            ("Ответы без единой ссылки (исключены все с маркером отказа)", _pct(answers.get("uncited_answer_rate"))),
             ("Все ссылки ведут на полученные моделью фрагменты", _pct(answers.get("citation_valid_rate"))),
             ("Токены на ответ в среднем", tokens),
             ("Всего токенов за прогон", _tokens(answers.get("total_tokens"))),
