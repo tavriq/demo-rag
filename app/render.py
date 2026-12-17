@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 
+from app.checks import number_check_labels
 from app.metrics import coverage_labels, coverage_text
 from app.fmt import dec, num, pct, plural_ru
 from app.llm import ARTICLE_NUMBER_RE, CITATION_RE
@@ -38,7 +39,7 @@ def _mark_numbers(segment: str, missing: set[str]) -> str:
             continue
         out.append(html.escape(segment[pos : m.start()], quote=False))
         out.append(
-            '<span class="num-unverified" title="Этого числа нет в тексте статей, на которые ссылается строка">'
+            '<span class="num-unverified" title="Код не нашёл это число в тексте статей. Проверьте источник.">'
             f"{html.escape(m.group(0), quote=False)}</span>"
         )
         pos = m.end()
@@ -149,6 +150,11 @@ _PAGE_TAIL = """
 """
 
 
+def _table_start(label: str) -> str:
+    """Let keyboard users scroll wide metric tables independently of the page."""
+    return f'<div class="table-scroll" tabindex="0" role="region" aria-label="{esc(label)}"><table>'
+
+
 def render_evals_page(latest: dict | None) -> str:
     out = [_PAGE_HEAD.format(title="Метрики RAG")]
     out.append('<p class="back"><a href="/">← к вопросам</a></p>')
@@ -208,7 +214,7 @@ def render_evals_page(latest: dict | None) -> str:
     )
 
     out.append("<h2>Поиск (без LLM)</h2>")
-    out.append('<div class="table-scroll"><table><thead><tr><th>Режим</th><th>n</th>'
+    out.append(_table_start("Сравнение режимов поиска") + '<thead><tr><th>Режим</th><th>n</th>'
                "<th>hit@1</th><th>hit@3</th><th>hit@5</th><th>MRR@10</th></tr></thead><tbody>")
     for mode in ("bm25", "dense", "hybrid"):
         m = retrieval.get(mode)
@@ -230,7 +236,7 @@ def render_evals_page(latest: dict | None) -> str:
     by_type = retrieval.get("main_by_type") or {}
     if by_type:
         out.append(f"<h3>{main_label} по типам вопросов</h3>")
-        out.append('<div class="table-scroll"><table><thead><tr><th>Тип</th><th>n</th>'
+        out.append(_table_start("Результаты по типам вопросов") + '<thead><tr><th>Тип</th><th>n</th>'
                    "<th>hit@1</th><th>hit@5</th><th>MRR@10</th></tr></thead><tbody>")
         for qtype, m in sorted(by_type.items()):
             out.append(
@@ -249,7 +255,7 @@ def render_evals_page(latest: dict | None) -> str:
             "участвовал, поэтому честная оценка — строка test. Протокол и все итерации — "
             "<code>evals/tuning.md</code>.</p>"
         )
-        out.append('<div class="table-scroll"><table><thead><tr><th>Часть</th><th>n</th>'
+        out.append(_table_start("Результаты на dev и test") + '<thead><tr><th>Часть</th><th>n</th>'
                    "<th>hit@1</th><th>hit@5</th><th>MRR@10</th></tr></thead><tbody>")
         for name, m in sorted(by_split.items()):
             out.append(
@@ -307,7 +313,7 @@ def render_evals_page(latest: dict | None) -> str:
             '<p class="muted">Не входят в метрики: примеры со страницы и из README, запросы по номеру статьи. '
             "Ранг нужной статьи; «—» — нет в top-10. Роутер номеров статей действует во всех трёх режимах.</p>"
         )
-        out.append('<div class="table-scroll"><table><thead><tr><th>Запрос</th><th>Тип</th><th>Ожидалась</th>'
+        out.append(_table_start("Точечные проверки поиска") + '<thead><tr><th>Запрос</th><th>Тип</th><th>Ожидалась</th>'
                    "<th>BM25</th><th>dense</th><th>гибрид</th></tr></thead><tbody>")
         for row in spots:
             r = row.get("rank") or {}
@@ -326,6 +332,12 @@ def render_evals_page(latest: dict | None) -> str:
                    'проверять отдельно. У частичного ответа вместе с цитатой может быть фраза '
                    '«в базе нет ответа». Чистый отказ содержит только стандартную фразу и, возможно, '
                    'предупреждение о консультации.</p>')
+        if answers.get("numbers_total"):
+            out.append("<p>Одно и то же число в разных строках проверяется каждый раз. "
+                       "В одной строке повторы считаются один раз.</p>")
+            if "numbers_found" not in answers:
+                out.append("<p>В исходном отчёте повторный пропуск одного числа вычитался "
+                           "только один раз за ответ. Ниже показаны пересчёт и исходная оценка.</p>")
         model = esc(answers.get("model"))
         if answers.get("reasoning_effort"):
             model += f", reasoning_effort {esc(answers.get('reasoning_effort'))}"
@@ -341,6 +353,7 @@ def render_evals_page(latest: dict | None) -> str:
             ("Вопросов", "{n} (с ответом в кодексе {p}, без ответа {g})".format(
                 n=esc(answers.get("n")), p=esc(answers.get("n_positive")), g=esc(answers.get("n_negative")))),
             *((label, esc(value)) for label, value in coverage_labels(answers)),
+            *((label, esc(value)) for label, value in number_check_labels(answers)),
             ("Есть хотя бы одна ожидаемая ссылка до проверки", _pct(answers.get("citation_hit_rate"))),
             ("Маркер отказа на вопросах с ответом в корпусе", _pct(answers.get("false_no_answer_rate"))),
             ("Маркер отказа на вопросах вне корпуса", _pct(answers.get("negative_refusal_rate"))),
@@ -353,7 +366,7 @@ def render_evals_page(latest: dict | None) -> str:
         ]
         if answers.get("total_cost_rub") is not None:
             rows.append(("Стоимость прогона", "≈ " + _num(answers.get("total_cost_rub"), 2) + " ₽"))
-        out.append('<div class="table-scroll"><table><tbody>')
+        out.append(_table_start("Метрики ответов модели") + '<tbody>')
         for label, value in rows:
             out.append(f"<tr><th>{esc(label)}</th><td>{value}</td></tr>")
         out.append("</tbody></table></div>")

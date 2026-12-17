@@ -283,3 +283,20 @@ def test_new_report_keeps_raw_hit_distinct_from_checked_coverage(retriever, fake
     assert result["items"][0]["removed_citations"] == ["115"]
     assert result["citation_hit_rate"] == 1
     assert result["coverage"]["citations"]["none"] == 1
+
+
+def test_eval_records_misses_per_line_and_aggregates_corrected_counts(retriever, fake_llm_factory):
+    from app.render import render_evals_page
+
+    gen, _ = fake_llm_factory(text="Тест 99999 [ст. 80]\nТест 99999 [ст. 80]")
+    _, report = _run(retriever, limit=2, answers=True, generator=gen)
+    answers = report["answers"]
+    for row in answers["items"]:
+        assert (row["numbers_found"], row["numbers_total"]) == (0, 2)
+        assert row["missing_by_line"] == {"0": ["99999"], "1": ["99999"]}
+        assert row["numbers_missing"] == ["99999"]
+    assert (answers["numbers_found"], answers["numbers_total"]) == (0, 4)
+    assert answers["numbers_verified_rate"] == 0
+    for rendered in (render_markdown(report), render_evals_page(report)):
+        assert "0 из 4 (0,0%)" in rendered
+        assert "в исходном отчёте до исправления" not in rendered

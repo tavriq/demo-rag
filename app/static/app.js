@@ -53,6 +53,13 @@
     return node;
   }
 
+  // Keep the entire visible label (including brackets) for voice control.
+  function labelCitation(control, target) {
+    control.setAttribute("aria-label", control.textContent + " — показать источник");
+    control.setAttribute("aria-controls", target);
+    if (target === "cite-card") control.setAttribute("aria-haspopup", "dialog");
+  }
+
   // ---- recorded examples (local data, never passed to ask) -------------------
 
   const service = document.body.hasAttribute("data-service");
@@ -74,7 +81,9 @@
     link.href = source.url;
     link.rel = "noopener noreferrer";
     link.target = "_blank";
-    row.append(summary, el("blockquote", null, source.quote),
+    const quote = el("blockquote");
+    for (const paragraph of source.quote.split("\n")) quote.append(el("p", null, paragraph));
+    row.append(summary, quote,
       el("p", "muted", source.title + " · редакция от " + edition), link);
     return row;
   }
@@ -89,8 +98,7 @@
       if (!evidence.some((s) => s.article === article && s.cited && s.read)) continue;
       const button = el("button", "cite", match[0]);
       button.type = "button";
-      button.setAttribute("aria-controls", "source-" + article);
-      button.setAttribute("aria-label", "Показать текст статьи " + article);
+      labelCitation(button, "source-" + article);
       button.addEventListener("click", () => {
         const source = $("source-" + article);
         source.open = true;
@@ -129,8 +137,8 @@
     }
     const checks = $("record-checks");
     checks.hidden = !record.numbers;
-    checks.textContent = "Код нашёл в статьях " + (record.numbers - record.missingNumbers.length) +
-      " из " + record.numbers + " чисел. Смысл ответа нужно проверить отдельно.";
+    checks.textContent = "Совпадения чисел по строкам — " + record.numbersFound +
+      " из " + record.numbers + ". Повтор в другой строке считается отдельно. Смысл ответа нужно проверить.";
     $("record-context").open = false;
     $("record-articles").textContent = "Статьи " + record.context.join(", ") + ". Модель " + RECORDINGS.model + ".";
   }
@@ -242,6 +250,7 @@
 
   function citeLink(a) {
     const link = el("a", "cite", "ст. " + a.article);
+    labelCitation(link, "cite-card");
     link.dataset.article = a.article;
     if (a.anchor) link.dataset.anchor = a.anchor;
     link.href = a.source_url || (a.anchor ? "#" + a.anchor : "#");
@@ -287,9 +296,11 @@
         " — все на прочитанные статьи");
     }
     if (c.numbers_total) {
-      if (c.numbers_missing && c.numbers_missing.length) {
+      if (c.numbers_found === null) {
+        parts.push("для построчного подсчёта чисел недостаточно данных");
+      } else if (c.numbers_missing && c.numbers_missing.length) {
         parts.push("чисел найдено в тексте статей " + c.numbers_found + " из " + c.numbers_total +
-          ", не найдены подчёркнуты: " + c.numbers_missing.join(", "));
+          ", подчёркнуты пропуски — " + c.numbers_missing.join(", "));
       } else {
         parts.push(c.numbers_total === 1 ? "число есть в тексте статьи"
           : "все " + c.numbers_total + " " + plural(c.numbers_total, "число", "числа", "чисел") + " есть в тексте статей");
@@ -308,6 +319,7 @@
     const box = $("answer");
     box.classList.remove("streaming");
     box.innerHTML = data.answer.html; // escaped on the server
+    for (const link of box.querySelectorAll("a.cite")) labelCitation(link, "cite-card");
     const checks = checksText(data.answer);
     $("answer-checks").textContent = checks;
     $("answer-checks").hidden = !checks;
@@ -512,6 +524,8 @@
     if (frag) toFragment.dataset.anchor = frag.anchor;
     citeOpener = link;
     card.hidden = false;
+    const excerpt = $("cite-quote");
+    excerpt.tabIndex = excerpt.scrollHeight > excerpt.clientHeight ? 0 : -1;
     if (window.matchMedia("(min-width: 640px)").matches) {
       const r = link.getBoundingClientRect();
       const width = card.offsetWidth;

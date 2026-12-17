@@ -241,7 +241,7 @@ code { font-size: 0.9em; overflow-wrap: anywhere; }
   padding: 14px 16px 10px;
 }
 .cite-card[hidden] { display: none; }
-.cite-title { font-weight: 600; margin: 0 24px 4px 0; }
+.cite-title { font-weight: 600; margin: 0 28px 4px 0; }
 .cite-card .muted { margin: 0 0 8px; }
 .cite-card blockquote {
   margin: 0 0 8px;
@@ -261,8 +261,8 @@ code { font-size: 0.9em; overflow-wrap: anywhere; }
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 1.4rem;
-  line-height: 1;
+  padding: 7px;
+  line-height: 0;
   cursor: pointer;
 }
 @media (max-width: 639px) {

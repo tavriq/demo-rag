@@ -13,7 +13,7 @@ OUTPUT = ROOT / "app/static/records.js"
 # 1-based position in this immutable run. Evidence labels are editorial.
 SELECTION = {
     "full": (3, [("TK-70", "Больничный и срок испытания", 7)]),
-    "partial": (43, [("TK-138", "Удержание из зарплаты", 1), ("TK-241", "Размер возмещения", 1)]),
+    "partial": (43, [("TK-138", "Удержание из зарплаты", None), ("TK-241", "Размер возмещения", 1)]),
     "refusal": (44, []),
 }
 
@@ -32,7 +32,10 @@ def recordings() -> dict:
         evidence = []
         for doc_id, label, part in topics:
             doc = corpus[doc_id]
-            quote = next(line for line in doc["text"].splitlines() if line.startswith(f"{part}. "))
+            # A null part selects the whole article, preserving paragraph breaks.
+            quote = doc["text"] if part is None else next(
+                line for line in doc["text"].splitlines() if line.startswith(f"{part}. ")
+            )
             if not doc["source_url"].startswith("https://www.consultant.ru/document/"):
                 raise ValueError("Unknown corpus source")
             evidence.append({
@@ -40,11 +43,15 @@ def recordings() -> dict:
                 "quote": quote, "url": doc["source_url"],
                 "read": doc_id in row["retrieved_ids"], "cited": doc_id in row["cited_ids"],
             })
+        # No missing values in the three selected records. Never infer a
+        # per-line count by subtracting an archive's distinct missing values.
+        if row["numbers_missing"]:
+            raise ValueError("A new example with missed numbers needs a per-line check")
         examples[key] = {
             "position": position, "question": row["q"], "answer": row["answer"],
             "context": row["context_articles"], "evidence": evidence,
             "marker": row["no_answer"], "numbers": row["numbers_total"],
-            "missingNumbers": row["numbers_missing"],
+            "numbersFound": row["numbers_total"],
         }
     editions = {a["edition_date"] for a in corpus.values()}
     if len(editions) != 1:

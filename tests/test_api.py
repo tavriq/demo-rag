@@ -409,3 +409,30 @@ def test_multi_article_query_keeps_its_own_cache(make_client, fake_llm_factory):
     assert [a["article"] for a in response["articles"]] == ["81", "115"]
     assert client.post("/api/ask", json=payload).json()["cached"]
     assert len(gateway.calls) == 1
+
+
+def test_old_cached_number_count_is_repaired_on_read_without_regeneration(make_client, fake_llm_factory):
+    import sqlite3
+    from contextlib import closing
+
+    gen, gateway = fake_llm_factory(text="Тест 99999 [ст. 80]\nТест 99999 [ст. 80]")
+    client = make_client(generator=gen, warm_cache=False)
+    payload = {"question": "статья 80"}
+    first = client.post("/api/ask", json=payload).json()
+    assert not first["cached"] and first["answer"]["checks"]["numbers_found"] == 0
+    cache = client.app.state.cache
+    with closing(sqlite3.connect(cache.db_path)) as db:
+        key, raw = db.execute("SELECT key, payload FROM answer_cache").fetchone()
+    old = json.loads(raw)
+    old["checks"]["numbers_found"] = 1  # the previous implementation counted distinct misses
+    cache.put(key, old)
+
+    normal = client.post("/api/ask", json=payload).json()
+    status, streamed = _sse(client.post("/api/ask/stream", json=payload).text)[-1]
+    assert status == "done"
+    for result in (normal, streamed):
+        checks = result["answer"]["checks"]
+        assert result["cached"] and (checks["numbers_found"], checks["numbers_total"]) == (0, 2)
+        assert checks["missing_by_line"] == {"0": ["99999"], "1": ["99999"]}
+        assert result["answer"]["html"].count('class="num-unverified"') == 2
+    assert cache.get(key) == old and len(gateway.calls) == 1

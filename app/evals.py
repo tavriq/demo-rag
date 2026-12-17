@@ -31,7 +31,7 @@ from app.embeddings import HashEmbedder, make_embedder
 from app.examples import SPOT_CHECKS_PATH, load_spot_checks
 from app.fmt import dec, num, pct, plural_ru
 from app.index import Index
-from app.checks import check_answer
+from app.checks import check_answer, number_check_labels
 from app.context import CONTEXT_MAX_CHARS, FULL_ARTICLE_CHARS, ArticleStore
 from app.llm import SYSTEM_PROMPT, Generator, LLMError, build_user_message, gateway_host, make_generator
 from app.metrics import (
@@ -262,7 +262,9 @@ def run_answers(
                 "answer_words": len(text.split()),
                 "removed_citations": checks.removed,
                 "numbers_total": checks.numbers_total,
+                "numbers_found": checks.numbers_found,
                 "numbers_missing": checks.numbers_missing,
+                "missing_by_line": checks.to_json()["missing_by_line"],
                 "answer": answer.text,
             }
         )
@@ -282,7 +284,7 @@ def run_answers(
     total_out = sum(r["output_tokens"] or 0 for r in rows)
     ratios = [r["input_tokens"] / r["estimated_input_tokens"] for r in with_usage]
     numbers_total = sum(r["numbers_total"] for r in answered)
-    numbers_missing = sum(len(r["numbers_missing"]) for r in answered)
+    numbers_found = sum(r["numbers_found"] for r in answered)
     return {
         "status": status,
         "reason": reason,
@@ -311,7 +313,8 @@ def run_answers(
         # code checks (app/checks.py) on answers that are not refusals
         "removed_citation_rate": rate([bool(r["removed_citations"]) for r in answered]),
         "numbers_total": numbers_total,
-        "numbers_verified_rate": (numbers_total - numbers_missing) / numbers_total if numbers_total else None,
+        "numbers_found": numbers_found,
+        "numbers_verified_rate": numbers_found / numbers_total if numbers_total else None,
         "total_tokens": total_in + total_out,
         "avg_input_tokens": avg("input_tokens"),
         "avg_output_tokens": avg("output_tokens"),
@@ -483,8 +486,7 @@ def answer_summary_lines(a: dict) -> list[str]:
         f"- Контекст: статья целиком до {a['full_article_chars']} символов, длинная — найденные части ±1, "
         f"всего до {a['context_max_chars']}; в среднем {_tok(a['avg_context_chars'])} символов на вопрос",
         f"- Длина ответа в среднем: {_tok(a['avg_answer_words'])} слов (отказы не считаются)",
-        f"- Числа в ответах найдены в тексте процитированных статей: {pct(a['numbers_verified_rate'])} "
-        f"(чисел {a['numbers_total']})",
+        *(f"- {label} — {value}" for label, value in number_check_labels(a)),
         f"- Ответы, где код убрал ссылку на непрочитанную статью: {pct(a['removed_citation_rate'])}",
     ] if "avg_answer_words" in a else []) + [
         f"- Токены на ответ в среднем: вход {_tok(a['avg_input_tokens'])}, выход {_tok(a['avg_output_tokens'])}, "

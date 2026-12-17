@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.cache import AnswerCache, fingerprint
-from app.checks import check_answer
+from app.checks import check_answer, saved_number_checks
 from app.config import Settings
 from app.context import NEIGHBOUR_PARTS, ArticleStore, ContextArticle
 from app.embeddings import make_embedder
@@ -140,7 +140,7 @@ def _articles_json(context: list[ContextArticle], fragments: list[dict]) -> list
 def _answer_json(text: str, stop_reason: str | None, articles: list[dict], checks: dict | None) -> dict:
     """Answer text, its HTML, citations linked to the articles the model read, and the code checks."""
     links = {a["article"]: a for a in articles}
-    checks = checks or {}
+    checks = saved_number_checks(text, checks or {})
     return {
         "text": text,
         "html": render_answer_html(text, links, checks.get("missing_by_line")),
