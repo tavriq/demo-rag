@@ -1,11 +1,15 @@
 """Provenance checks against the named run, independent of evals/latest.json."""
 
 import json
+import re
+from html import unescape
+
+import pytest
 
 from app.evals import render_markdown
 from app.metrics import answer_coverage
 from app.render import render_evals_page
-from scripts.build_recordings import ARCHIVE, OUTPUT, recordings, render
+from scripts.build_recordings import ARCHIVE, INDEX, OUTPUT, START, recordings, render, render_index
 
 
 def test_cards_are_reproducible_verbatim_and_the_missing_source_is_separate():
@@ -24,6 +28,40 @@ def test_cards_are_reproducible_verbatim_and_the_missing_source_is_separate():
     ]
     assert "241" not in partial["context"]
     assert cards["refusal"]["marker"] and cards["refusal"]["evidence"] == []
+
+
+def test_first_paint_matches_the_recording_even_without_javascript():
+    page = INDEX.read_text(encoding="utf-8")
+    data = recordings()
+    assert render_index(page, data) == page
+    assert page.index('<script src="./entry.js"></script>') < page.index("<body>")
+    articles = re.findall(r'<article class="record" data-record="(\w+)">(.*?)</article>', page, re.S)
+    assert [key for key, _ in articles] == ["full", "partial", "refusal"]
+    for key, article in articles:
+        card = data["examples"][key]
+        question = re.search(r'<h2 data-id="record-question">(.*?)</h2>', article, re.S)[1]
+        parts = re.findall(r'<p data-id="record-(?:short|rest)">(.*?)</p>', article, re.S)
+        answer = "\n\n".join(unescape(re.sub(r"<[^>]*>", "", part)) for part in parts if part)
+        assert (unescape(question), answer) == (card["question"], card["answer"])
+        quotes = re.findall(r"<blockquote>(.*?)</blockquote>", article, re.S)
+        assert [unescape(q.removeprefix("<p>").removesuffix("</p>").replace("</p><p>", "\n"))
+                for q in quotes] == [s["quote"] for s in card["evidence"]]
+        assert f'id="{key}"' in page and f'href="#{key}"' in page
+    stale = page.replace(data["examples"]["partial"]["question"], "Outdated")
+    assert stale != page and render_index(stale, data) == page
+    with pytest.raises(ValueError):
+        render_index(page.replace(START, ""), data)
+
+
+def test_prerendered_answer_treats_saved_text_as_text_and_only_links_verified_sources():
+    data = recordings()
+    card = data["examples"]["partial"]
+    card["answer"] = "<em>test</em> [ст. 138] [ст. 241]"
+    card["evidence"][0]["quote"] = "Text <script>1</script>"
+    page = render_index(INDEX.read_text(encoding="utf-8"), data)
+    assert "&lt;em&gt;test&lt;/em&gt;" in page and "Text &lt;script&gt;1&lt;/script&gt;" in page
+    assert 'data-source="source-138">[ст. 138]</button> [ст. 241]' in page
+    assert 'data-source="source-241"' not in page
 
 
 def test_coverage_of_historic_run_and_rendering_without_regeneration():

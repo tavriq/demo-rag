@@ -63,105 +63,45 @@
   // ---- recorded examples (local data, never passed to ask) -------------------
 
   const service = document.body.hasAttribute("data-service");
-  const { examples, coverage, total } = RECORDINGS;
-  const date = RECORDINGS.date.split("-").reverse().join(".");
-  const edition = RECORDINGS.edition.split("-").reverse().join(".");
-  const warning = "Редакция ТК РФ от " + edition + " могла устареть. Сверьте действующий текст.";
+  const cards = new Map();
+  const view = $("record-view");
   let currentRecord;
 
-  function evidenceRow(source) {
-    const row = el("details", source.read ? "source" : "source missing");
-    row.id = "source-" + source.article;
-    const summary = el("summary");
-    const status = !source.read ? "Модель не получила статью. Эту часть нужно проверить отдельно."
-      : source.cited ? "Есть в ответе и среди полученных статей." : "Модель получила статью, но не сослалась на неё.";
-    summary.append(el("span", "cite", "ст. " + source.article), el("strong", null, source.topic),
-      el("span", "state", status));
-    const link = el("a", null, "Открыть статью в КонсультантПлюс ↗");
-    link.href = source.url;
-    link.rel = "noopener noreferrer";
-    link.target = "_blank";
-    const quote = el("blockquote");
-    for (const paragraph of source.quote.split("\n")) quote.append(el("p", null, paragraph));
-    row.append(summary, quote,
-      el("p", "muted", source.title + " · редакция от " + edition), link);
-    return row;
-  }
+  // Leave the selected record in place so a disclosure opened during a slow load
+  // retains focus. Only one card with the public field IDs is ever attached.
+  for (const article of view.querySelectorAll("[data-record]")) {
+    const key = article.dataset.record;
+    if (key !== document.documentElement.dataset.entry) article.remove();
+    cards.set(key, article);
+    for (const field of article.querySelectorAll("[data-id]")) field.id = field.dataset.id;
 
-  function showExcerpt(box, text, evidence) {
-    // Preserve the saved wording, including citation brackets. Open the
-    // corresponding local excerpt without replacing the record hash.
-    box.replaceChildren();
-    let start = 0;
-    for (const match of text.matchAll(/\[ст\. ([0-9.-]+)\]/g)) {
-      const article = match[1];
-      if (!evidence.some((s) => s.article === article && s.cited && s.read)) continue;
-      const button = el("button", "cite", match[0]);
-      button.type = "button";
-      labelCitation(button, "source-" + article);
-      button.addEventListener("click", () => {
-        const source = $("source-" + article);
+    const more = article.querySelector('[data-id="record-more"]');
+    const updateSummary = () => {
+      more.querySelector("summary").textContent = more.open ? "Свернуть ответ" : "Показать весь ответ";
+    };
+    if (more.open) updateSummary();
+    more.addEventListener("toggle", updateSummary);
+    for (const citation of article.querySelectorAll("button.cite")) {
+      labelCitation(citation, citation.dataset.source);
+      citation.disabled = false;
+      citation.addEventListener("click", () => {
+        const source = $(citation.dataset.source);
         source.open = true;
         source.querySelector("summary").focus();
         source.scrollIntoView({ block: "nearest" });
       });
-      box.append(text.slice(start, match.index), button);
-      start = match.index + match[0].length;
     }
-    box.append(text.slice(start));
+    const copyButton = article.querySelector('[data-id="record-copy"]');
+    if (typeof RECORDINGS !== "undefined" && RECORDINGS.examples[key]) {
+      copyButton.disabled = false;
+      copyButton.addEventListener("click", copyRecording);
+    }
   }
 
-  function showRecord(record) {
-    currentRecord = record;
-    $("record-date").textContent = "Запись № " + record.position + " от " + date;
-    $("record-question").textContent = record.question;
-    const [first, ...rest] = record.answer.split("\n\n");
-    const missing = record.evidence.filter((s) => !s.read);
-    $("record-gap").hidden = !missing.length;
-    $("record-gap").textContent = missing.map((s) => s.topic + " — поиск пропустил ст. " + s.article + ".").join(" ");
-    showExcerpt($("record-short"), first, record.evidence);
-    $("record-more").hidden = !rest.length;
-    $("record-more").open = false;
-    showExcerpt($("record-rest"), rest.join("\n\n"), record.evidence);
-    $("record-warning").textContent = warning;
-    const cited = record.evidence.filter((s) => s.cited && s.read);
-    $("record-copy").hidden = !cited.length;
-    $("record-copy").textContent = "Скопировать";
-    $("record-status").textContent = record.evidence.length
-      ? "Ожидаемые статьи в ответе — " + cited.length + " из " + record.evidence.length
-      : "Почему модель отказалась";
-    const sources = $("record-sources");
-    sources.replaceChildren(...record.evidence.map(evidenceRow));
-    if (!record.evidence.length) {
-      sources.append(el("p", null, "В тестовой базе только Трудовой кодекс. Для этого вопроса в разметке нет подходящей статьи. Модель не назвала ставку и не привела ссылок."));
-    }
-    const checks = $("record-checks");
-    checks.hidden = !record.numbers;
-    checks.textContent = "Совпадения чисел по строкам — " + record.numbersFound +
-      " из " + record.numbers + ". Повтор в другой строке считается отдельно. Смысл ответа нужно проверить.";
-    $("record-context").open = false;
-    $("record-articles").textContent = "Статьи " + record.context.join(", ") + ". Модель " + RECORDINGS.model + ".";
-  }
-
-  $("record-more").addEventListener("toggle", () => {
-    $("record-more").querySelector("summary").textContent = $("record-more").open ? "Свернуть ответ" : "Показать весь ответ";
-  });
-  const c = coverage.citations, m = coverage.multi_citations, n = coverage.negative_refusals;
-  $("method-title").textContent = "Как проверили " + total + " ответов";
-  $("method-description").append(
-    el("p", null, "Для каждого вопроса заранее указали нужные статьи. В " + c.any + " из " + c.n +
-      " ответов есть хотя бы одна ожидаемая ссылка. Все ссылки есть в " + c.full +
-      ", часть — в " + c.partial + ", ни одной — в " + c.none + "."),
-    el("p", null, "В " + m.n + " вопросах нужны две статьи. Обе есть только в " + m.full +
-      " ответе. Совпадение ссылок не гарантирует, что модель правильно поняла закон."),
-    el("p", null, "Ещё " + n.n + " вопросов выходят за рамки базы. В " + n.pure +
-      " случаях модель только отказалась, в одном добавила текст со ссылками.")
-  );
-
-  function route() {
+  function route(event) {
     const key = location.hash.slice(1);
     const live = service && key === "ask";
-    const active = (live || Object.hasOwn(examples, key)) ? key : "full";
+    const active = (live || cards.has(key)) ? key : "full";
     closeCard();
     for (const link of document.querySelectorAll(".mode-row a")) {
       if (link.hash === "#" + active) link.setAttribute("aria-current", "true");
@@ -169,11 +109,18 @@
     }
     $("archive").hidden = live;
     $("live").hidden = !live;
-    $("service-info").hidden = !live || form.hidden;
+    $("service-info").hidden = !live || $("ask-fields").disabled;
+    $("mock-banner").hidden = !live || $("ask-fields").disabled || form.dataset.mode !== "mock";
     if (live) {
-      if (form.hidden) loadService();
+      if ($("ask-fields").disabled) loadService();
     } else {
-      showRecord(examples[active]);
+      const article = cards.get(active);
+      if (view.firstElementChild !== article) {
+        for (const detail of view.querySelectorAll("details[open]")) detail.open = false;
+        view.replaceChildren(article);
+      }
+      currentRecord = typeof RECORDINGS === "undefined" ? null : RECORDINGS.examples[active];
+      if (event) $("archive-status").textContent = $("record-question").textContent;
     }
   }
 
@@ -584,14 +531,16 @@
     copyTimers.set(btn, setTimeout(() => { btn.textContent = "Скопировать"; }, 1500));
   }
 
-  $("record-copy").addEventListener("click", (event) => {
+  function copyRecording(event) {
     if (!currentRecord || event.currentTarget.hidden) return;
+    const date = RECORDINGS.date.split("-").reverse().join(".");
+    const warning = $("record-warning").textContent;
     const lines = ["Запись от " + date + ". " + warning, currentRecord.question, "", currentRecord.answer, ""];
     for (const s of currentRecord.evidence) {
       lines.push((s.cited ? "В ответе" : "Пропущено") + " — ст. " + s.article + " ТК РФ, " + s.topic + " — " + s.url);
     }
     copy(event.currentTarget, lines);
-  });
+  }
 
   $("copy-button").addEventListener("click", (event) => {
     if (!lastAnswer || event.currentTarget.hidden) return;
@@ -610,7 +559,7 @@
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!service || $("live").hidden || form.hidden || button.disabled) return;
+    if (!service || $("live").hidden || form.hidden || $("ask-fields").disabled || button.disabled) return;
     const q = input.value.trim();
     if (!q) {
       input.setCustomValidity("Введите вопрос.");
@@ -652,7 +601,7 @@
     if (checking) return;
     checking = true;
     $("retry-health").hidden = true;
-    $("live-mode").textContent = "Проверяем доступность сервиса…";
+    $("live-mode").textContent = "Проверяем доступность…";
     const error = $("status-error");
     error.hidden = true;
     try {
@@ -660,20 +609,23 @@
       if (!response.ok) throw new Error();
       const h = await response.json();
       if (h.status !== "ok" || !["live", "mock"].includes(h.mode)) throw new Error();
-      $("mock-banner").hidden = h.mode !== "mock";
+      form.dataset.mode = h.mode;
+      $("mock-banner").hidden = $("live").hidden || h.mode !== "mock";
       $("live-mode").textContent = h.mode === "mock"
-        ? "Кнопка «Отправить вопрос» запускает поиск."
-        : "Кнопка «Отправить вопрос» отправит текст на сервер. Если ответа нет в кэше, сервис передаст вопрос модели и потратит токены.";
+        ? "Поиск без генерации ответа"
+        : "Запрос может потратить токены";
       setBudget(h.budget);
       maxChars = h.max_question_chars || maxChars;
       $("max-chars").textContent = String(maxChars);
       updateCount();
       form.hidden = false;
+      $("ask-fields").disabled = false;
       button.disabled = false;
       $("service-info").hidden = $("live").hidden;
     } catch (_) {
-      $("live-mode").textContent = "";
-      error.textContent = "Сервис сейчас недоступен. Записи по-прежнему можно смотреть.";
+      form.hidden = true;
+      $("live-mode").textContent = "Не удалось подключиться";
+      error.textContent = "Можно посмотреть сохранённые ответы или повторить проверку подключения.";
       error.hidden = false;
       $("retry-health").hidden = false;
     } finally {
@@ -685,4 +637,5 @@
   $("static-mode").hidden = service;
   window.addEventListener("hashchange", route);
   route();
+  form.dataset.ready = "true";
 })();

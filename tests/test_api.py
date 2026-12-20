@@ -26,17 +26,25 @@ def make_client(settings, retriever, clock):
 
 
 def test_page_has_no_external_resources(make_client):
+    from scripts.build_recordings import END, START, recordings
+
     resp = make_client().get("/")
     assert resp.status_code == 200
     html = resp.text
     assert re.search(r'src="(https?:)?//', html) is None
     assert re.search(r'<link[^>]*href="(https?:)?//', html) is None
-    # внешние переходы — только на сайт автора
-    assert set(re.findall(r'<a [^>]*href="((?:https?:)?//[^/"]+)', html)) <= {"https://tavriq.ru"}
+    # В записи ссылки на статьи теперь доступны и без JS. Разрешены только
+    # точные адреса из проверенного корпуса, вне записей — только сайт автора.
+    before, _, archive = html.partition(START)
+    archive, _, after = archive.partition(END)
+    assert set(re.findall(r'<a [^>]*href="((?:https?:)?//[^/"]+)', before + after)) <= {"https://tavriq.ru"}
+    expected = [s["url"] for card in recordings()["examples"].values() for s in card["evidence"]]
+    assert re.findall(r'<a [^>]*href="([^"]+)"', archive) == expected
+    assert archive.count('rel="noopener noreferrer" target="_blank"') == len(expected)
     assert 'src="/static/app.js"' in html
     assert "Content-Security-Policy" in resp.headers
     assert "script-src 'self'" in resp.headers["Content-Security-Policy"]
-    for asset in ("/static/app.js", "/static/app.css"):
+    for asset in ("/static/entry.js", "/static/app.js", "/static/app.css"):
         body = make_client().get(asset).text
         assert "http://" not in body and "https://" not in body
 
@@ -377,12 +385,20 @@ def test_stream_endpoint_reports_errors_as_events(make_client, fake_llm_factory)
 def test_archive_assets_and_service_are_separate(make_client, fake_llm_factory):
     gen, gateway = fake_llm_factory()
     client = make_client(generator=gen, warm_cache=False)
-    page = client.get("/").text
-    static = client.get("/static/index.html").text
+    root = client.get("/")
+    archive = client.get("/static/index.html")
+    page, static = root.text, archive.text
+    policy = root.headers["Content-Security-Policy"]
+    assert "script-src 'self'" in policy and "'unsafe-inline'" not in policy
+    assert archive.headers["Content-Security-Policy"] == policy
     assert "<body data-service>" in page and "data-service" not in static
-    for name in ("app.js", "records.js", "app.css"):
+    for name in ("app.js", "records.js", "entry.js", "app.css"):
         assert f'="./{name}"' in static and f'="/static/{name}"' in page
-        assert client.get(f"/static/{name}").status_code == 200
+        asset = client.get(f"/static/{name}")
+        assert asset.status_code == 200
+        assert asset.headers["Content-Security-Policy"] == policy
+        if name.endswith(".js"):
+            assert "javascript" in asset.headers["content-type"]
     assert all(f'href="#{key}"' in page for key in ("full", "partial", "refusal", "ask"))
     assert gateway.calls == []
 
