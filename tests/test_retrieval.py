@@ -173,3 +173,15 @@ def test_default_mode_comes_from_the_retriever(index_dir):
     assert all(h.bm25_rank is None for h in dense.search(q, top_k=3))
     with pytest.raises(ValueError):
         Retriever(index, HashEmbedder(), mode="magic")
+
+
+@pytest.mark.parametrize("mode", ["bm25", "dense", "hybrid"])
+def test_short_result_includes_each_named_article_before_repeats(retriever, mode):
+    query = "Сравни ст. 81, 80, 115"
+    hits = retriever.search(query, top_k=3, mode=mode)
+    assert [h.chunk.article for h in hits] == ["81", "80", "115"]
+    assert all(h.pinned for h in hits)
+    more = retriever.search(query, top_k=8, mode=mode)
+    assert more[:3] == hits
+    assert len({h.chunk.chunk_id for h in more}) == len(more)
+    assert sum(h.pinned and h.chunk.article == "81" for h in more) == 3

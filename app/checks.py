@@ -6,8 +6,8 @@
    checked against all articles read. The law often writes numbers in words ("двух
    недель"), so article text is normalised to a set of numbers first.
 
-A found number does not prove the claim is right, a missing one is a strong signal
-that it is not: the answer shows such numbers highlighted.
+A match does not prove the claim is right. Misses, including number words we
+do not recognise, are highlighted for manual review.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.context import ContextArticle
+from app.fmt import pct
 from app.llm import ARTICLE_NUMBER_RE, CITATION_RE
 
 # Longest prefix wins: "двадцат" before "два", "пятьдесят" before "пять".
@@ -97,6 +98,11 @@ def _norm(number: str) -> str:
     return number.replace(",", ".")
 
 
+def count_found(total: int, missing_by_line: dict) -> int:
+    """A number counts once per line, both in the total and in the misses."""
+    return total - sum(len(values) for values in missing_by_line.values())
+
+
 @dataclass
 class AnswerChecks:
     citations_total: int = 0
@@ -107,7 +113,7 @@ class AnswerChecks:
 
     @property
     def numbers_found(self) -> int:
-        return self.numbers_total - len(self.numbers_missing)
+        return count_found(self.numbers_total, self.missing_by_line)
 
     def to_json(self) -> dict:
         return {
@@ -152,6 +158,66 @@ def claim_numbers(line: str) -> list[str]:
     return out
 
 
+def _cited_numbers(line: str) -> frozenset[str]:
+    return frozenset(n for m in CITATION_RE.finditer(line) for n in ARTICLE_NUMBER_RE.findall(m.group(1)))
+
+
+def saved_number_checks(text: str, checks: dict) -> dict:
+    """Repair a cached count in memory. Never spend tokens to refresh the cache.
+
+    Old evals retained only distinct misses. A repeated value has the same
+    outcome on every line with the same set of cited articles (or no citations).
+    Different sets are ambiguous without the original per-line check.
+    """
+    if "numbers_total" not in checks:
+        return checks
+    total = checks["numbers_total"]
+    lines = checks.get("missing_by_line")
+    if lines is None:
+        if "numbers_missing" not in checks:
+            return dict(checks, numbers_found=None)
+        missing = set(checks["numbers_missing"])
+        if not missing:
+            return dict(checks, missing_by_line={}, numbers_found=total)
+        scopes = {}
+        lines = {}
+        seen = 0
+        for i, line in enumerate(text.split("\n")):
+            values = claim_numbers(line)
+            seen += len(values)
+            for value in values:
+                if value not in missing:
+                    continue
+                scope = _cited_numbers(line)
+                if scopes.setdefault(value, scope) != scope:
+                    return dict(checks, numbers_found=None)
+                lines.setdefault(str(i), []).append(value)
+        if seen != total or scopes.keys() != missing or checks.get("removed_citations") or checks.get("removed"):
+            return dict(checks, numbers_found=None)
+    return dict(checks, missing_by_line=lines, numbers_found=count_found(total, lines))
+
+
+def number_check_labels(answers: dict) -> list[tuple[str, str]]:
+    """One reading for Markdown and /evals, keeping the archived score distinct."""
+    total = answers.get("numbers_total")
+    if not total:
+        return []
+    found = answers.get("numbers_found")
+    label = "Совпадения чисел по строкам в ответах без маркера отказа"
+    labels = []
+    if found is None:
+        label = "Построчный пересчёт совпадений чисел в ответах без маркера отказа"
+        rate = answers.get("numbers_verified_rate")
+        if rate is not None:
+            labels.append(("Числа в исходном отчёте до исправления", f"{round(rate * total)} из {total} ({pct(rate)})"))
+        rows = [r for r in answers.get("items", []) if r.get("no_answer") is False]
+        counts = [saved_number_checks(r.get("answer", ""), r).get("numbers_found") for r in rows]
+        if None not in counts and sum(r.get("numbers_total", 0) for r in rows) == total:
+            found = sum(counts)
+    score = "недостаточно данных" if found is None else f"{found} из {total} ({pct(found / total)})"
+    return [(label, score), *labels]
+
+
 def check_answer(text: str, context: list[ContextArticle]) -> tuple[str, AnswerChecks]:
     """Return the cleaned text and what was checked. The disclaimer line has no numbers to check."""
     known = {a.article for a in context}
@@ -163,7 +229,7 @@ def check_answer(text: str, context: list[ContextArticle]) -> tuple[str, AnswerC
     numbers_by_article = {a.article: numbers_in_text(a.text) for a in context}
     all_numbers: set[str] = set().union(*numbers_by_article.values()) if numbers_by_article else set()
     for i, line in enumerate(text.split("\n")):
-        cited = [n for m in CITATION_RE.finditer(line) for n in ARTICLE_NUMBER_RE.findall(m.group(1))]
+        cited = _cited_numbers(line)
         pool = set().union(*(numbers_by_article.get(a, set()) for a in cited)) if cited else all_numbers
         for n in claim_numbers(line):
             checks.numbers_total += 1

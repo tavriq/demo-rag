@@ -155,7 +155,7 @@ class Settings:
             price_rub_per_1m_input=_get_optional_float(env, "PRICE_RUB_PER_1M_INPUT"),
             price_rub_per_1m_output=_get_optional_float(env, "PRICE_RUB_PER_1M_OUTPUT"),
             rate_limit_per_hour=_get_int(env, "RATE_LIMIT_PER_HOUR", 10, minimum=1),
-            warm_cache=_get(env, "WARM_CACHE", "1").lower() not in ("0", "false", "no"),
+            warm_cache=_get(env, "WARM_CACHE", "0").lower() in ("1", "true", "yes"),
             trusted_proxies=parse_trusted_proxies(env.get("TRUSTED_PROXY", "")),
             # MCP over HTTP at /mcp (app/mcp_server.py); Host headers allowed for it, comma-separated
             mcp_enabled=_get(env, "MCP_HTTP", "1").lower() not in ("0", "false", "no"),

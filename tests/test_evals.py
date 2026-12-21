@@ -143,7 +143,7 @@ def test_context_and_multi_article_metrics(retriever):
     assert len(r["items"]) == r["hybrid"]["n"]
     assert set(r["items"][0]["rank"]) == {"bm25", "dense", "hybrid"}
     md = render_markdown(report)
-    assert "фрагментов, которые уходят в модель" in md
+    assert "после ограничения объёма" in md and "Охват в контексте" in md
 
 
 def test_all_found_for_multi_article_questions():
@@ -231,3 +231,72 @@ def test_report_records_runtime(retriever):
     rt = report["runtime"]
     assert rt["platform"] and rt["python"] and rt["onnxruntime"]
     assert f"Платформа: {rt['platform']}" in render_markdown(report)
+
+
+def test_coverage_counts_unique_expected_articles_and_valid_citations_only():
+    from app.metrics import answer_coverage
+
+    rows = [
+        dict(expected_ids=["a"], cited_ids=["a", "a", "b"], retrieved_ids=["a", "b"], no_answer=False),
+        dict(expected_ids=["a", "b"], cited_ids=["a", "b"], retrieved_ids=["a"], no_answer=True,
+             answer="В базе нет ответа на вторую часть. [ст. 1]"),
+        dict(expected_ids=["b"], cited_ids=["b"], retrieved_ids=["a"], no_answer=False),
+        dict(expected_ids=[], cited_ids=[], retrieved_ids=[], no_answer=True,
+             answer="В базе нет ответа на этот вопрос.\nЭто не юридическая консультация."),
+        dict(expected_ids=[], cited_ids=[], retrieved_ids=[], no_answer=True,
+             answer="В базе нет ответа на этот вопрос. Дополнительный текст без ссылки."),
+        dict(expected_ids=[], cited_ids=[], retrieved_ids=[], no_answer=True, complete=False,
+             answer="В базе нет ответа на этот вопрос."),
+    ]
+    got = answer_coverage(rows)
+    assert got["citations"] == dict(n=3, full=1, partial=1, none=1, any=2, extra=1)
+    assert got["multi_citations"]["partial"] == 1
+    assert got["negative_refusals"] == dict(n=3, marker=3, pure=1, with_citations=0)
+    assert got["positive_refusals"] == dict(n=3, marker=1, pure=0, with_citations=1)
+    assert "visible_ids" not in rows[0]  # never mutate the archive
+    assert answer_coverage([])["citations"]["n"] == 0
+
+
+def test_retrieval_uses_budget_even_without_generation(retriever):
+    from app.evals import run_retrieval
+    from app.render import render_evals_page
+
+    query = "ст. 81, 115"
+    row = dict(q=query, type="multi_hop", expected_ids=["TK-81", "TK-115"])
+    result = run_retrieval(retriever, [row], top_k=2, context_max_chars=1)
+    assert result["items"][0]["fragment_docs"] == row["expected_ids"]
+    assert result["items"][0]["context_docs"] == ["TK-81"]
+    assert result["context"]["coverage"]["partial"] == 1
+    assert result["multi_article"]["coverage"]["partial"] == 1
+    _, report = _run(retriever)
+    report["retrieval"] = result
+    for rendered in (render_markdown(report), render_evals_page(report)):
+        assert "Охват в составных вопросах" in rendered and "часть для 1" in rendered
+
+
+def test_new_report_keeps_raw_hit_distinct_from_checked_coverage(retriever, fake_llm_factory):
+    from app.evals import run_answers
+
+    gen, _ = fake_llm_factory(text="Ответ [ст. 115].")
+    row = dict(q="статья 81", type="direct", expected_ids=["TK-115"])
+    result = run_answers(retriever, gen, [row], top_k=1, max_run_tokens=150_000)
+    assert result["items"][0]["removed_citations"] == ["115"]
+    assert result["citation_hit_rate"] == 1
+    assert result["coverage"]["citations"]["none"] == 1
+
+
+def test_eval_records_misses_per_line_and_aggregates_corrected_counts(retriever, fake_llm_factory):
+    from app.render import render_evals_page
+
+    gen, _ = fake_llm_factory(text="Тест 99999 [ст. 80]\nТест 99999 [ст. 80]")
+    _, report = _run(retriever, limit=2, answers=True, generator=gen)
+    answers = report["answers"]
+    for row in answers["items"]:
+        assert (row["numbers_found"], row["numbers_total"]) == (0, 2)
+        assert row["missing_by_line"] == {"0": ["99999"], "1": ["99999"]}
+        assert row["numbers_missing"] == ["99999"]
+    assert (answers["numbers_found"], answers["numbers_total"]) == (0, 4)
+    assert answers["numbers_verified_rate"] == 0
+    for rendered in (render_markdown(report), render_evals_page(report)):
+        assert "0 из 4 (0,0%)" in rendered
+        assert "в исходном отчёте до исправления" not in rendered

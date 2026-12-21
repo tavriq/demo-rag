@@ -6,6 +6,7 @@ trust) is handled by app.netutil according to TRUSTED_PROXY.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -16,12 +17,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.cache import AnswerCache, fingerprint
-from app.checks import check_answer
+from app.checks import check_answer, saved_number_checks
 from app.config import Settings
 from app.context import NEIGHBOUR_PARTS, ArticleStore, ContextArticle
 from app.embeddings import make_embedder
@@ -140,7 +141,7 @@ def _articles_json(context: list[ContextArticle], fragments: list[dict]) -> list
 def _answer_json(text: str, stop_reason: str | None, articles: list[dict], checks: dict | None) -> dict:
     """Answer text, its HTML, citations linked to the articles the model read, and the code checks."""
     links = {a["article"]: a for a in articles}
-    checks = checks or {}
+    checks = saved_number_checks(text, checks or {})
     return {
         "text": text,
         "html": render_answer_html(text, links, checks.get("missing_by_line")),
@@ -175,6 +176,16 @@ def _load_retriever(settings: Settings) -> Retriever:
         mode=settings.search_mode,
         article_router=settings.article_router,
     )
+
+
+def _service_page() -> str:
+    # Keep the downloadable archive relative. The CDN may still hold the
+    # previous release at each unversioned static URL.
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for name in ("app.css", "entry.js", "records.js", "app.js"):
+        version = hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()[:12]
+        page = page.replace(f'="./{name}"', f'="/static/{name}?v={version}"')
+    return page.replace("<body>", "<body data-service>")
 
 
 def create_app(
@@ -304,7 +315,12 @@ def create_app(
         started = time.perf_counter()
         base = {"question": question, "truncated": truncated, "max_question_chars": settings.max_question_chars}
         live = generator.mode == "live"
-        cache_key = AnswerCache.make_key(question, top_k, config_fingerprint) if live else None
+        # Only queries with multiple named articles changed their pinned order.
+        # Keep existing cached answers for every other query, including warm-up.
+        cache_version = config_fingerprint
+        if live and len(retriever.named_articles(question)) > 1:
+            cache_version += "-round-robin"
+        cache_key = AnswerCache.make_key(question, top_k, cache_version) if live else None
         cached = cache.get(cache_key) if cache_key else None
         paid = live and cached is None
         decision = guard.check_and_reserve(client_key, _estimate(question, top_k) if paid else 0, charge=paid)
@@ -425,7 +441,7 @@ def create_app(
         }, None)
 
     def warm_up_cache() -> None:
-        """Answer the example questions once, so clicks on them are free and survive budget exhaustion."""
+        """Optionally precompute form suggestions at startup. Archive browsing never calls this."""
         for example in ui_examples():
             question = " ".join(example.split())[: settings.max_question_chars]
             try:
@@ -434,9 +450,11 @@ def create_app(
             except Exception as exc:  # never take the app down because of the warm-up
                 log.warning("cache warm-up failed: %s", type(exc).__name__)
 
+    service_page = _service_page()
+
     @app.get("/", include_in_schema=False)
     def index_page():
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+        return HTMLResponse(service_page)
 
     @app.get("/api/health")
     def health():

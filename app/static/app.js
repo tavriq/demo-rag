@@ -14,6 +14,8 @@
   let fragmentByArticle = {};
   let lastAnswer = null;
 
+  const motion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+
   function fmtInt(value) {
     return Number(value || 0).toLocaleString("ru-RU");
   }
@@ -39,6 +41,7 @@
   }
 
   function updateCount() {
+    input.setCustomValidity("");
     const n = input.value.trim().length;
     $("char-count").textContent = n + " / " + maxChars + (n > maxChars ? " — будет обрезано" : "");
   }
@@ -48,6 +51,77 @@
     if (cls) node.className = cls;
     if (text !== undefined && text !== null) node.textContent = text;
     return node;
+  }
+
+  // Keep the entire visible label (including brackets) for voice control.
+  function labelCitation(control, target) {
+    control.setAttribute("aria-label", control.textContent + " — показать источник");
+    control.setAttribute("aria-controls", target);
+    if (target === "cite-card") control.setAttribute("aria-haspopup", "dialog");
+  }
+
+  // ---- recorded examples (local data, never passed to ask) -------------------
+
+  const service = document.body.hasAttribute("data-service");
+  const cards = new Map();
+  const view = $("record-view");
+  let currentRecord;
+
+  // Leave the selected record in place so a disclosure opened during a slow load
+  // retains focus. Only one card with the public field IDs is ever attached.
+  for (const article of view.querySelectorAll("[data-record]")) {
+    const key = article.dataset.record;
+    if (key !== document.documentElement.dataset.entry) article.remove();
+    cards.set(key, article);
+    for (const field of article.querySelectorAll("[data-id]")) field.id = field.dataset.id;
+
+    const more = article.querySelector('[data-id="record-more"]');
+    const updateSummary = () => {
+      more.querySelector("summary").textContent = more.open ? "Свернуть ответ" : "Показать весь ответ";
+    };
+    if (more.open) updateSummary();
+    more.addEventListener("toggle", updateSummary);
+    for (const citation of article.querySelectorAll("button.cite")) {
+      labelCitation(citation, citation.dataset.source);
+      citation.disabled = false;
+      citation.addEventListener("click", () => {
+        const source = $(citation.dataset.source);
+        source.open = true;
+        source.querySelector("summary").focus();
+        source.scrollIntoView({ block: "nearest" });
+      });
+    }
+    const copyButton = article.querySelector('[data-id="record-copy"]');
+    if (typeof RECORDINGS !== "undefined" && RECORDINGS.examples[key]) {
+      copyButton.disabled = false;
+      copyButton.addEventListener("click", copyRecording);
+    }
+  }
+
+  function route(event) {
+    const key = location.hash.slice(1);
+    const live = service && key === "ask";
+    const active = (live || cards.has(key)) ? key : "full";
+    closeCard();
+    for (const link of document.querySelectorAll(".mode-row a")) {
+      if (link.hash === "#" + active) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
+    }
+    $("archive").hidden = live;
+    $("live").hidden = !live;
+    $("service-info").hidden = !live || $("ask-fields").disabled;
+    $("mock-banner").hidden = !live || $("ask-fields").disabled || form.dataset.mode !== "mock";
+    if (live) {
+      if ($("ask-fields").disabled) loadService();
+    } else {
+      const article = cards.get(active);
+      if (view.firstElementChild !== article) {
+        for (const detail of view.querySelectorAll("details[open]")) detail.open = false;
+        view.replaceChildren(article);
+      }
+      currentRecord = typeof RECORDINGS === "undefined" ? null : RECORDINGS.examples[active];
+      if (event) $("archive-status").textContent = $("record-question").textContent;
+    }
   }
 
   // ---- progress steps -------------------------------------------------------
@@ -123,6 +197,7 @@
 
   function citeLink(a) {
     const link = el("a", "cite", "ст. " + a.article);
+    labelCitation(link, "cite-card");
     link.dataset.article = a.article;
     if (a.anchor) link.dataset.anchor = a.anchor;
     link.href = a.source_url || (a.anchor ? "#" + a.anchor : "#");
@@ -158,25 +233,27 @@
 
   function checksText(answer) {
     const c = answer.checks || {};
-    if (answer.no_answer || !c.citations_total) return "";
+    if (!c.citations_total && !c.numbers_total) return "";
     const parts = [];
     if (c.removed && c.removed.length) {
       parts.push("убрано " + c.removed.length + " " + plural(c.removed.length, "ссылка", "ссылки", "ссылок") +
         " на статьи, которых модель не читала (ст. " + c.removed.join(", ст. ") + ")");
-    } else {
+    } else if (c.citations_total) {
       parts.push(c.citations_total + " " + plural(c.citations_total, "ссылка", "ссылки", "ссылок") +
         " — все на прочитанные статьи");
     }
     if (c.numbers_total) {
-      if (c.numbers_missing && c.numbers_missing.length) {
+      if (c.numbers_found === null) {
+        parts.push("для построчного подсчёта чисел недостаточно данных");
+      } else if (c.numbers_missing && c.numbers_missing.length) {
         parts.push("чисел найдено в тексте статей " + c.numbers_found + " из " + c.numbers_total +
-          ", не найдены подчёркнуты: " + c.numbers_missing.join(", "));
+          ", подчёркнуты пропуски — " + c.numbers_missing.join(", "));
       } else {
         parts.push(c.numbers_total === 1 ? "число есть в тексте статьи"
           : "все " + c.numbers_total + " " + plural(c.numbers_total, "число", "числа", "чисел") + " есть в тексте статей");
       }
     }
-    return "Проверено кодом: " + parts.join(" · ");
+    return "Проверка ссылок и чисел — " + parts.join(" · ");
   }
 
   function renderAnswer(data) {
@@ -189,11 +266,18 @@
     const box = $("answer");
     box.classList.remove("streaming");
     box.innerHTML = data.answer.html; // escaped on the server
+    for (const link of box.querySelectorAll("a.cite")) labelCitation(link, "cite-card");
     const checks = checksText(data.answer);
     $("answer-checks").textContent = checks;
     $("answer-checks").hidden = !checks;
-    $("copy-button").hidden = data.answer.no_answer;
+    const sourced = (lastAnswer.citations || []).some((citation) => citation.found);
+    const complete = data.mode === "mock" || lastAnswer.stop_reason === "stop";
+    $("answer-title").textContent = lastAnswer.no_answer && sourced ? "Часть ответа со ссылками" : "Ответ";
+    $("copy-button").hidden = !complete || !sourced || !lastAnswer.text.trim();
+    $("copy-button").textContent = "Скопировать";
     const meta = [];
+    const editions = [...new Set((data.articles || []).map((a) => a.edition_date).filter(Boolean))];
+    if (editions.length) meta.push("редакция ТК РФ от " + editions.join(", "));
     if (data.mode === "live" && data.cached) {
       meta.push("модель " + data.model);
       meta.push("ответ из кэша" + (data.cached_at ? " от " + data.cached_at.slice(0, 10) : "") + ", бесплатно");
@@ -285,7 +369,8 @@
     if (!resp.ok || !resp.body || !resp.body.getReader) {
       let data = {};
       try { data = await resp.json(); } catch (_) { data = {}; }
-      if (resp.ok) return askJson(question); // no stream support: ask again as JSON (free from the cache)
+      // Never replay a POST. The server may already have spent tokens.
+      if (resp.ok) throw new Error("Missing stream");
       onError(data, resp.status);
       return;
     }
@@ -304,7 +389,7 @@
       done: (data) => { finished = true; setStep("check"); onDone(data); },
       error: (data) => { finished = true; onError(data, data.status); },
     });
-    if (!finished) showNotice("Соединение оборвалось, попробуйте ещё раз.");
+    if (!finished) throw new Error("Interrupted stream");
   }
 
   async function askJson(question) {
@@ -316,19 +401,25 @@
     let data = {};
     try { data = await resp.json(); } catch (_) { data = {}; }
     if (!resp.ok) onError(data, resp.status);
+    else if (!data.answer) throw new Error("Missing answer");
     else onDone(data);
   }
 
   async function ask(question) {
     button.disabled = true;
+    input.readOnly = true;
+    lastAnswer = null;
+    $("copy-button").hidden = true;
+    $("answer-title").textContent = "Ответ";
+    $("prompts").open = false;
     button.textContent = "Думаю…";
     closeCard();
     $("result").hidden = false;
     showNotice("");
     resetSteps();
     setStep("search");
-    // on a phone the examples push the result below the fold: bring the progress into view
-    if (!window.matchMedia("(min-width: 640px)").matches) $("steps").scrollIntoView({ behavior: "smooth", block: "start" });
+    // Keep progress visible on a phone.
+    if (!window.matchMedia("(min-width: 640px)").matches) $("steps").scrollIntoView({ behavior: motion(), block: "start" });
     $("answer-block").hidden = true;
     $("articles-block").hidden = true;
     $("fragments-block").hidden = true;
@@ -337,10 +428,12 @@
       else await askJson(question);
     } catch (err) {
       $("steps").hidden = true;
-      showNotice("Сервер недоступен, попробуйте позже.");
+      $("answer-block").hidden = true;
+      showNotice("Не удалось получить ответ целиком. Запрос не повторялся.");
     } finally {
       button.disabled = false;
-      button.textContent = "Спросить";
+      input.readOnly = false;
+      button.textContent = "Отправить вопрос";
     }
   }
 
@@ -348,7 +441,10 @@
 
   const card = $("cite-card");
 
+  let citeOpener;
+
   function closeCard() {
+    if (!card.hidden && card.contains(document.activeElement)) citeOpener?.focus({ preventScroll: true });
     card.hidden = true;
   }
 
@@ -373,19 +469,22 @@
     const toFragment = $("cite-fragment");
     toFragment.hidden = !(frag && frag.anchor);
     if (frag) toFragment.dataset.anchor = frag.anchor;
+    citeOpener = link;
     card.hidden = false;
+    const excerpt = $("cite-quote");
+    excerpt.tabIndex = excerpt.scrollHeight > excerpt.clientHeight ? 0 : -1;
     if (window.matchMedia("(min-width: 640px)").matches) {
       const r = link.getBoundingClientRect();
       const width = card.offsetWidth;
       const left = Math.min(Math.max(8, r.left + window.scrollX), window.scrollX + document.documentElement.clientWidth - width - 8);
       card.style.left = left + "px";
       card.style.top = (r.bottom + window.scrollY + 6) + "px";
-      card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      card.scrollIntoView({ block: "nearest", behavior: motion() });
     } else {
       card.style.left = "";
       card.style.top = "";
     }
-    source.focus({ preventScroll: true });
+    (source.hidden ? $("cite-close") : source).focus({ preventScroll: true });
     return true;
   }
 
@@ -408,74 +507,135 @@
     const target = document.getElementById(event.currentTarget.dataset.anchor);
     if (!target) return;
     target.open = true;
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    target.querySelector("summary").focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: motion(), block: "start" });
     target.classList.add("flash");
     setTimeout(() => target.classList.remove("flash"), 1200);
   });
 
   // ---- copy -----------------------------------------------------------------
 
-  $("copy-button").addEventListener("click", async () => {
-    if (!lastAnswer) return;
+  const copyTimers = new WeakMap();
+  async function copy(btn, lines) {
+    const owner = btn === $("record-copy") ? currentRecord : lastAnswer;
+    let label;
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      label = "Скопировано";
+    } catch (_) {
+      label = "Не удалось";
+    }
+    if (owner !== (btn === $("record-copy") ? currentRecord : lastAnswer)) return;
+    clearTimeout(copyTimers.get(btn));
+    btn.textContent = label;
+    copyTimers.set(btn, setTimeout(() => { btn.textContent = "Скопировать"; }, 1500));
+  }
+
+  function copyRecording(event) {
+    if (!currentRecord || event.currentTarget.hidden) return;
+    const date = RECORDINGS.date.split("-").reverse().join(".");
+    const warning = $("record-warning").textContent;
+    const lines = ["Запись от " + date + ". " + warning, currentRecord.question, "", currentRecord.answer, ""];
+    for (const s of currentRecord.evidence) {
+      lines.push((s.cited ? "В ответе" : "Пропущено") + " — ст. " + s.article + " ТК РФ, " + s.topic + " — " + s.url);
+    }
+    copy(event.currentTarget, lines);
+  }
+
+  $("copy-button").addEventListener("click", (event) => {
+    if (!lastAnswer || event.currentTarget.hidden) return;
     const lines = [lastAnswer.text];
+    const editions = [...new Set(Object.values(articlesByNumber).map((a) => a.edition_date).filter(Boolean))];
+    if (editions.length) lines.unshift("Редакция ТК РФ от " + editions.join(", ") + " могла устареть.", "");
     const cited = (lastAnswer.citations || []).filter((c) => c.found && c.source_url);
     if (cited.length) {
       lines.push("", "Статьи:");
       for (const c of cited) lines.push("ст. " + c.article + " ТК РФ — " + c.source_url);
     }
-    const btn = $("copy-button");
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      btn.textContent = "Скопировано";
-    } catch (_) {
-      btn.textContent = "Не удалось";
-    }
-    setTimeout(() => { btn.textContent = "Скопировать"; }, 1500);
+    copy(event.currentTarget, lines);
   });
 
   // ---- form -----------------------------------------------------------------
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!service || $("live").hidden || form.hidden || $("ask-fields").disabled || button.disabled) return;
     const q = input.value.trim();
     if (!q) {
-      showNotice("Введите вопрос.");
-      $("result").hidden = false;
+      input.setCustomValidity("Введите вопрос.");
+      input.reportValidity();
       return;
     }
     ask(q);
   });
 
-  input.addEventListener("input", updateCount);
+  function editQuestion() {
+    updateCount();
+    if (button.disabled) return;
+    closeCard();
+    lastAnswer = null;
+    $("result").hidden = true;
+    $("copy-button").hidden = true;
+  }
+
+  input.addEventListener("input", editQuestion);
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (!event.repeat && !button.disabled) form.requestSubmit();
+    }
   });
 
   $("examples").addEventListener("click", (event) => {
     const chip = event.target.closest(".chip");
-    if (!chip) return;
+    if (!chip || button.disabled) return;
     input.value = chip.textContent;
-    updateCount();
-    form.requestSubmit();
+    editQuestion();
+    $("prompts").open = false;
+    input.focus();
   });
 
-  fetch("/api/health")
-    .then((r) => r.json())
-    .then((h) => {
-      $("mock-banner").hidden = h.mode !== "mock";
+  $("retry-health").addEventListener("click", loadService);
+  let checking = false;
+  async function loadService() {
+    if (checking) return;
+    checking = true;
+    $("retry-health").hidden = true;
+    $("live-mode").textContent = "Проверяем доступность…";
+    const error = $("status-error");
+    error.hidden = true;
+    try {
+      const response = await fetch("/api/health");
+      if (!response.ok) throw new Error();
+      const h = await response.json();
+      if (h.status !== "ok" || !["live", "mock"].includes(h.mode)) throw new Error();
+      form.dataset.mode = h.mode;
+      $("mock-banner").hidden = $("live").hidden || h.mode !== "mock";
+      $("live-mode").textContent = h.mode === "mock"
+        ? "Поиск без генерации ответа"
+        : "Запрос может потратить токены";
       setBudget(h.budget);
-      if (h.max_question_chars) {
-        maxChars = h.max_question_chars;
-        $("max-chars").textContent = String(maxChars);
-        updateCount();
-      }
-      if (h.status !== "ok") {
-        const box = $("status-error");
-        box.textContent = h.error || "Сервис работает не полностью.";
-        box.hidden = false;
-      }
-    })
-    .catch(() => {});
+      maxChars = h.max_question_chars || maxChars;
+      $("max-chars").textContent = String(maxChars);
+      updateCount();
+      form.hidden = false;
+      $("ask-fields").disabled = false;
+      button.disabled = false;
+      $("service-info").hidden = $("live").hidden;
+    } catch (_) {
+      form.hidden = true;
+      $("live-mode").textContent = "Не удалось подключиться";
+      error.textContent = "Можно посмотреть сохранённые ответы или повторить проверку подключения.";
+      error.hidden = false;
+      $("retry-health").hidden = false;
+    } finally {
+      checking = false;
+    }
+  }
 
-  updateCount();
+  $("ask-link").hidden = $("evals-link").hidden = !service;
+  $("static-mode").hidden = service;
+  window.addEventListener("hashchange", route);
+  route();
+  form.dataset.ready = "true";
 })();

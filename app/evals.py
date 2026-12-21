@@ -6,8 +6,8 @@ Retrieval metrics (hit@1/3/5, MRR@10) need no LLM and compare BM25, dense
 and hybrid on the same questions; negative questions are excluded from them.
 The demo's own mode (SEARCH_MODE) gets the breakdowns: by question type, by
 dev/test part, misses. Two stricter numbers show what the model actually gets:
-hit among the TOP_K fragments sent to it, and for multi_hop questions whether
-both articles are found. ``--answers`` also asks the model (needs LLM_API_KEY
+coverage after building the article context under the character budget, and
+coverage for questions needing multiple sources. ``--answers`` also asks the model (needs LLM_API_KEY
 and LLM_BASE_URL) and measures citations, refusals, tokens and latency.
 
 Every run is saved as evals/runs/<UTC time>-<split>-<platform>.json with
@@ -31,10 +31,13 @@ from app.embeddings import HashEmbedder, make_embedder
 from app.examples import SPOT_CHECKS_PATH, load_spot_checks
 from app.fmt import dec, num, pct, plural_ru
 from app.index import Index
-from app.checks import check_answer
+from app.checks import check_answer, number_check_labels
 from app.context import CONTEXT_MAX_CHARS, FULL_ARTICLE_CHARS, ArticleStore
 from app.llm import SYSTEM_PROMPT, Generator, LLMError, build_user_message, gateway_host, make_generator
-from app.metrics import all_found, first_relevant_rank, is_negative, percentile, rate, retrieval_summary
+from app.metrics import (
+    all_found, answer_coverage, coverage_labels, coverage_text, first_relevant_rank, is_negative,
+    percentile, rate, retrieval_summary, source_coverage,
+)
 from app.pricing import Prices, estimate_input_tokens, estimate_max_tokens
 from app.retrieval import MODES, Retriever
 
@@ -97,8 +100,12 @@ def select_split(items: list[dict], split: str) -> list[dict]:
     return items if split == "all" else [it for it in items if it.get("split") == split]
 
 
-def run_retrieval(retriever: Retriever, items: list[dict], top_k: int = 5) -> dict:
+def run_retrieval(
+    retriever: Retriever, items: list[dict], top_k: int = 5,
+    context_max_chars: int = CONTEXT_MAX_CHARS, full_article_chars: int = FULL_ARTICLE_CHARS,
+) -> dict:
     """Ranks for every mode; breakdowns, misses and context metrics for the demo's mode."""
+    store = ArticleStore(retriever.index.chunks)
     main = retriever.mode
     positives = [it for it in items if not is_negative(it)]
     result: dict = {"main_mode": main}
@@ -116,12 +123,11 @@ def run_retrieval(retriever: Retriever, items: list[dict], top_k: int = 5) -> di
             row["rank"][mode] = first_relevant_rank(ranked, item["expected_ids"])
             if mode == main:
                 row["main_top10"] = ranked
-        # What the model actually receives: TOP_K fragments, several may come from one article.
-        context_docs: list[str] = []
-        for hit in retriever.search(item["q"], top_k=top_k):
-            if hit.chunk.doc_id not in context_docs:
-                context_docs.append(hit.chunk.doc_id)
-        row["context_docs"] = context_docs
+        # Apply the same grouping and character budget as answer_events.
+        hits = retriever.search(item["q"], top_k=top_k)
+        row["fragment_docs"] = list(dict.fromkeys(hit.chunk.doc_id for hit in hits))
+        context = store.build_context(hits, context_max_chars, full_article_chars)
+        row["context_docs"] = [article.doc_id for article in context]
         per_item.append(row)
 
     for mode in MODES:
@@ -140,6 +146,8 @@ def run_retrieval(retriever: Retriever, items: list[dict], top_k: int = 5) -> di
     result["context"] = {
         "top_k": top_k,
         "n": len(per_item),
+        "after_budget": True,
+        "coverage": source_coverage(per_item, "context_docs"),
         "hit": rate([bool(set(row["context_docs"]) & set(row["expected_ids"])) for row in per_item]),
         "distinct_articles_avg": sum(distinct) / len(distinct) if distinct else None,
         "distinct_articles_min": min(distinct) if distinct else None,
@@ -147,6 +155,7 @@ def run_retrieval(retriever: Retriever, items: list[dict], top_k: int = 5) -> di
     multi = [row for row in per_item if len(row["expected_ids"]) > 1]
     result["multi_article"] = {
         "n": len(multi),
+        "coverage": source_coverage(multi, "context_docs"),
         "any@5": rate([row["rank"][main] is not None and row["rank"][main] <= 5 for row in multi]),
         "all@5": rate([all_found(row["main_top10"][:5], row["expected_ids"]) for row in multi]),
         "all_in_context": rate([all_found(row["context_docs"], row["expected_ids"]) for row in multi]),
@@ -253,7 +262,9 @@ def run_answers(
                 "answer_words": len(text.split()),
                 "removed_citations": checks.removed,
                 "numbers_total": checks.numbers_total,
+                "numbers_found": checks.numbers_found,
                 "numbers_missing": checks.numbers_missing,
+                "missing_by_line": checks.to_json()["missing_by_line"],
                 "answer": answer.text,
             }
         )
@@ -273,7 +284,7 @@ def run_answers(
     total_out = sum(r["output_tokens"] or 0 for r in rows)
     ratios = [r["input_tokens"] / r["estimated_input_tokens"] for r in with_usage]
     numbers_total = sum(r["numbers_total"] for r in answered)
-    numbers_missing = sum(len(r["numbers_missing"]) for r in answered)
+    numbers_found = sum(r["numbers_found"] for r in answered)
     return {
         "status": status,
         "reason": reason,
@@ -285,6 +296,7 @@ def run_answers(
         "n_positive": len(pos),
         "n_negative": len(neg),
         # the questions with an answer in the corpus
+        "coverage": answer_coverage(rows),
         "citation_hit_rate": rate([r["citation_hit"] for r in pos]),
         "false_no_answer_rate": rate([r["no_answer"] for r in pos]),
         # the negative questions
@@ -301,7 +313,8 @@ def run_answers(
         # code checks (app/checks.py) on answers that are not refusals
         "removed_citation_rate": rate([bool(r["removed_citations"]) for r in answered]),
         "numbers_total": numbers_total,
-        "numbers_verified_rate": (numbers_total - numbers_missing) / numbers_total if numbers_total else None,
+        "numbers_found": numbers_found,
+        "numbers_verified_rate": numbers_found / numbers_total if numbers_total else None,
         "total_tokens": total_in + total_out,
         "avg_input_tokens": avg("input_tokens"),
         "avg_output_tokens": avg("output_tokens"),
@@ -369,7 +382,7 @@ def render_markdown(report: dict) -> str:
         f"{evals['n_total']} (с ответом {evals['n_positive']}, negative {evals['n_negative']})"
         + _split_note(report) + ".",
         f"Фрагмент до {config.get('chunk_max_chars')} символов. Эмбеддинги: `{config['embedding_model']}`, "
-        f"в модель уходит {config['top_k']} фрагментов. " + _search_note(config) + _runtime_note(report),
+        f"для отбора статей используется до {config['top_k']} фрагментов. " + _search_note(config) + _runtime_note(report),
         "",
         "## Поиск (без LLM, negative не учитываются)",
         "",
@@ -396,18 +409,23 @@ def render_markdown(report: dict) -> str:
     ctx = report["retrieval"].get("context")
     multi = report["retrieval"].get("multi_article")
     if ctx:
+        stage = "после ограничения объёма" if ctx.get("after_budget") else "до ограничения объёма"
         lines += [
             "",
-            f"Что реально получает модель ({mode_label(main)}):",
+            f"Отбор статей ({mode_label(main)}, {stage})",
             "",
-            f"- Нужная статья среди {ctx['top_k']} фрагментов, которые уходят в модель: {pct(ctx['hit'])} "
-            f"(n={ctx['n']}). Эти {ctx['top_k']} фрагментов взяты в среднем из {dec(ctx['distinct_articles_avg'], 1)} "
-            f"статьи, минимум из {ctx['distinct_articles_min']}.",
+            f"- Хотя бы одна ожидаемая статья при отборе по {ctx['top_k']} фрагментам — {pct(ctx['hit'])} "
+            f"(n={ctx['n']}). В выборке в среднем {dec(ctx['distinct_articles_avg'], 1)} "
+            f"статьи, минимум {ctx['distinct_articles_min']}.",
         ]
+        if ctx.get("coverage", {}).get("n"):
+            lines.append("- Охват в контексте — " + coverage_text(ctx["coverage"]))
     if multi and multi["n"]:
+        if multi.get("coverage"):
+            lines.append("- Охват в составных вопросах — " + coverage_text(multi["coverage"]))
         lines.append(
             f"- Вопросы на две статьи (n={multi['n']}): хотя бы одна в top-5 статей — {pct(multi['any@5'])}, "
-            f"обе в top-5 статей — {pct(multi['all@5'])}, обе среди фрагментов для модели — "
+            f"обе в top-5 статей — {pct(multi['all@5'])}, обе в отборе — "
             f"{pct(multi['all_in_context'])}."
         )
     spots = report.get("spot_checks") or []
@@ -454,12 +472,13 @@ def answer_summary_lines(a: dict) -> list[str]:
         f"предел ответа {a.get('max_completion_tokens')} токенов. Вопросов: {a['n']} "
         f"(с ответом в кодексе {a['n_positive']}, без ответа {a['n_negative']})"
         + (f". Неполный прогон: {a['reason']}" if a["reason"] else "") + ".",
-        f"- Ответ ссылается на ожидаемую статью: {pct(a['citation_hit_rate'])} (n={a['n_positive']})",
-        f"- Ложный отказ («в базе нет ответа», хотя ответ есть): {pct(a['false_no_answer_rate'])} "
+        *(f"- {label} — {value}" for label, value in coverage_labels(a)),
+        f"- Есть хотя бы одна ожидаемая ссылка до проверки: {pct(a['citation_hit_rate'])} (n={a['n_positive']})",
+        f"- Маркер отказа на вопросах с ответом в корпусе: {pct(a['false_no_answer_rate'])} "
         f"(n={a['n_positive']})",
-        f"- Корректный отказ на вопросах без ответа в кодексе: {pct(a['negative_refusal_rate'])} "
+        f"- Маркер отказа на вопросах вне корпуса: {pct(a['negative_refusal_rate'])} "
         f"(n={a['n_negative']})",
-        f"- Ответы без единой ссылки на статью (отказы не считаются): {pct(a['uncited_answer_rate'])} "
+        f"- Ответы без единой ссылки на статью (исключены все с маркером отказа): {pct(a['uncited_answer_rate'])} "
         f"(n={a['n_answered']})",
         f"- Все ссылки ведут на статьи, которые модель получила: {pct(a['citation_valid_rate'])}",
         f"- Ответ оборван лимитом длины или пуст: {pct(a['incomplete_rate'])}",
@@ -467,8 +486,7 @@ def answer_summary_lines(a: dict) -> list[str]:
         f"- Контекст: статья целиком до {a['full_article_chars']} символов, длинная — найденные части ±1, "
         f"всего до {a['context_max_chars']}; в среднем {_tok(a['avg_context_chars'])} символов на вопрос",
         f"- Длина ответа в среднем: {_tok(a['avg_answer_words'])} слов (отказы не считаются)",
-        f"- Числа в ответах найдены в тексте процитированных статей: {pct(a['numbers_verified_rate'])} "
-        f"(чисел {a['numbers_total']})",
+        *(f"- {label} — {value}" for label, value in number_check_labels(a)),
         f"- Ответы, где код убрал ссылку на непрочитанную статью: {pct(a['removed_citation_rate'])}",
     ] if "avg_answer_words" in a else []) + [
         f"- Токены на ответ в среднем: вход {_tok(a['avg_input_tokens'])}, выход {_tok(a['avg_output_tokens'])}, "
@@ -573,7 +591,7 @@ def run(
             "full_article_chars": full_article_chars,
         },
         "runtime": runtime_info(),
-        "retrieval": run_retrieval(retriever, items, top_k=top_k),
+        "retrieval": run_retrieval(retriever, items, top_k, context_max_chars, full_article_chars),
         "spot_checks": run_spot_checks(retriever, spot_checks or []),
     }
     if not answers:

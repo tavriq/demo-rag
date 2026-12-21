@@ -1,5 +1,7 @@
+import hashlib
 import json
 import re
+import shutil
 from dataclasses import replace
 
 import pytest
@@ -26,17 +28,25 @@ def make_client(settings, retriever, clock):
 
 
 def test_page_has_no_external_resources(make_client):
+    from scripts.build_recordings import END, START, recordings
+
     resp = make_client().get("/")
     assert resp.status_code == 200
     html = resp.text
     assert re.search(r'src="(https?:)?//', html) is None
     assert re.search(r'<link[^>]*href="(https?:)?//', html) is None
-    # внешние переходы — только на сайт автора
-    assert set(re.findall(r'<a [^>]*href="((?:https?:)?//[^/"]+)', html)) <= {"https://tavriq.ru"}
-    assert 'src="/static/app.js"' in html
+    # В записи ссылки на статьи теперь доступны и без JS. Разрешены только
+    # точные адреса из проверенного корпуса, вне записей — только сайт автора.
+    before, _, archive = html.partition(START)
+    archive, _, after = archive.partition(END)
+    assert set(re.findall(r'<a [^>]*href="((?:https?:)?//[^/"]+)', before + after)) <= {"https://tavriq.ru"}
+    expected = [s["url"] for card in recordings()["examples"].values() for s in card["evidence"]]
+    assert re.findall(r'<a [^>]*href="([^"]+)"', archive) == expected
+    assert archive.count('rel="noopener noreferrer" target="_blank"') == len(expected)
+    assert re.search(r'src="/static/app\.js\?v=[0-9a-f]{12}"', html)
     assert "Content-Security-Policy" in resp.headers
     assert "script-src 'self'" in resp.headers["Content-Security-Policy"]
-    for asset in ("/static/app.js", "/static/app.css"):
+    for asset in ("/static/entry.js", "/static/app.js", "/static/app.css"):
         body = make_client().get(asset).text
         assert "http://" not in body and "https://" not in body
 
@@ -289,12 +299,23 @@ def test_ipv6_clients_share_a_bucket_per_64(make_client):
     assert keys == {"2001:db8::/64"}
 
 
+def test_live_startup_does_not_spend_by_default(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory(text="Ответ [ст. 115].", input_tokens=1000, output_tokens=100)
+    with make_client(generator=gen) as client:
+        assert client.get("/api/health").json()["mode"] == "live"
+        assert client.app.state.warmup_thread is None
+        assert client.get("/").status_code == 200
+        assert not gateway.calls
+        assert client.post("/api/ask", json={"question": "отпуск"}).status_code == 200
+        assert len(gateway.calls) == 1
+
+
 def test_warm_up_answers_examples_once(settings, retriever, clock, fake_llm_factory):
     from app.examples import ui_examples
 
     gen, gateway = fake_llm_factory(text="Ответ [ст. 115].", input_tokens=1000, output_tokens=100)
     guard = CostGuard(settings.guard_db, 300_000, 10, clock=clock)
-    app = create_app(settings=settings, retriever=retriever, generator=gen, guard=guard)
+    app = create_app(settings=replace(settings, warm_cache=True), retriever=retriever, generator=gen, guard=guard)
     examples = ui_examples()
     assert examples
     with TestClient(app) as client:
@@ -372,3 +393,98 @@ def test_stream_endpoint_reports_errors_as_events(make_client, fake_llm_factory)
     limited = _sse(client.post("/api/ask/stream", json={"question": "отпуск 2"}).text)
     assert limited == [("error", limited[0][1])] and limited[0][1]["status"] == 429
     assert client.post("/api/ask/stream", json={"question": "   "}).status_code == 400
+
+
+def test_archive_assets_and_service_are_separate(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory()
+    client = make_client(generator=gen, warm_cache=False)
+    root = client.get("/")
+    archive = client.get("/static/index.html")
+    page, static = root.text, archive.text
+    policy = root.headers["Content-Security-Policy"]
+    assert "script-src 'self'" in policy and "'unsafe-inline'" not in policy
+    assert archive.headers["Content-Security-Policy"] == policy
+    assert "<body data-service>" in page and "data-service" not in static
+    for name in ("app.js", "records.js", "entry.js", "app.css"):
+        assert f'="./{name}"' in static and f'="/static/{name}"' not in page
+        asset = client.get(f"/static/{name}")
+        assert asset.status_code == 200
+        version = hashlib.sha256(asset.content).hexdigest()[:12]
+        url = f"/static/{name}?v={version}"
+        assert page.count(f'="{url}"') == 1
+        assert client.get(url).content == asset.content
+        assert asset.headers["Content-Security-Policy"] == policy
+        if name.endswith(".js"):
+            assert "javascript" in asset.headers["content-type"]
+    assert all(f'href="#{key}"' in page for key in ("full", "partial", "refusal", "ask"))
+    assert gateway.calls == []
+
+
+def test_new_release_avoids_stale_assets_without_changing_other_urls(make_client, tmp_path, monkeypatch):
+    from app.main import STATIC_DIR
+
+    assets = shutil.copytree(STATIC_DIR, tmp_path / "static")
+    monkeypatch.setattr("app.main.STATIC_DIR", assets)
+
+    def urls():
+        return dict(re.findall(r'="/static/([\w.]+)\?v=([0-9a-f]{12})"', make_client().get("/").text))
+
+    old = urls()
+    assert set(old) == {"app.css", "app.js", "entry.js", "records.js"}
+    for name in ("app.js", "app.css"):
+        with (assets / name).open("ab") as file:
+            file.write(b"\n/* next release */\n")
+    new = urls()
+    assert new.keys() == old.keys()
+    assert {name for name in old if old[name] != new[name]} == {"app.css", "app.js"}
+
+
+def test_mixed_answer_preserves_checks_and_links_in_stream_and_cache(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory(text="В базе нет ответа на другую часть. Срок 2 недели [ст. 80].")
+    client = make_client(generator=gen, warm_cache=False)
+    question = {"question": "Статья 80"}
+    status, data = _sse(client.post("/api/ask/stream", json=question).text)[-1]
+    assert status == "done"
+    cached = client.post("/api/ask", json=question).json()
+    assert cached["cached"] and len(gateway.calls) == 1
+    for result in (data, cached):
+        answer = result["answer"]
+        assert answer["no_answer"] and answer["checks"]["numbers_found"] == 1
+        assert answer["citations"][0]["found"] and answer["citations"][0]["article"] == "80"
+
+
+def test_multi_article_query_keeps_its_own_cache(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory(text="Ответ [ст. 81] [ст. 115].")
+    client = make_client(generator=gen, warm_cache=False)
+    payload = {"question": "Статьи 81, 115", "top_k": 2}
+    response = client.post("/api/ask", json=payload).json()
+    assert [a["article"] for a in response["articles"]] == ["81", "115"]
+    assert client.post("/api/ask", json=payload).json()["cached"]
+    assert len(gateway.calls) == 1
+
+
+def test_old_cached_number_count_is_repaired_on_read_without_regeneration(make_client, fake_llm_factory):
+    import sqlite3
+    from contextlib import closing
+
+    gen, gateway = fake_llm_factory(text="Тест 99999 [ст. 80]\nТест 99999 [ст. 80]")
+    client = make_client(generator=gen, warm_cache=False)
+    payload = {"question": "статья 80"}
+    first = client.post("/api/ask", json=payload).json()
+    assert not first["cached"] and first["answer"]["checks"]["numbers_found"] == 0
+    cache = client.app.state.cache
+    with closing(sqlite3.connect(cache.db_path)) as db:
+        key, raw = db.execute("SELECT key, payload FROM answer_cache").fetchone()
+    old = json.loads(raw)
+    old["checks"]["numbers_found"] = 1  # the previous implementation counted distinct misses
+    cache.put(key, old)
+
+    normal = client.post("/api/ask", json=payload).json()
+    status, streamed = _sse(client.post("/api/ask/stream", json=payload).text)[-1]
+    assert status == "done"
+    for result in (normal, streamed):
+        checks = result["answer"]["checks"]
+        assert result["cached"] and (checks["numbers_found"], checks["numbers_total"]) == (0, 2)
+        assert checks["missing_by_line"] == {"0": ["99999"], "1": ["99999"]}
+        assert result["answer"]["html"].count('class="num-unverified"') == 2
+    assert cache.get(key) == old and len(gateway.calls) == 1

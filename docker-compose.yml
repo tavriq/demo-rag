@@ -21,6 +21,8 @@ services:
       - path: ../llm.env
         required: false
     environment:
+      # A restart must not spend tokens, even if an old env_file enables warm-up.
+      WARM_CACHE: "0"
       # Host headers accepted by the MCP endpoint /mcp (DNS-rebinding protection), see app/mcp_server.py
       MCP_ALLOWED_HOSTS: "rag.tavriq.ru,127.0.0.1:*,localhost:*"
     volumes:

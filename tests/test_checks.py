@@ -44,3 +44,31 @@ def test_check_answer_against_cited_articles(ctx):
     assert checks.missing_by_line == {1: ["99"]}
     data = checks.to_json()
     assert data["citations_valid"] == 2 and data["numbers_found"] == 1 and data["missing_by_line"] == {"1": ["99"]}
+
+
+def test_misses_count_per_line_but_not_twice_on_one_line(ctx):
+    line = "Тест 99999 [ст. 138]"
+    _, checks = check_answer(f"{line}\n{line}", [])
+    assert (checks.numbers_found, checks.numbers_total) == (0, 2)
+    assert checks.numbers_missing == ["99999"]
+    assert checks.missing_by_line == {0: ["99999"], 1: ["99999"]}
+
+    answer = "1,5 или 1.5 [ст. 80]\n\n1,5 и 2 [ст. 80]"
+    _, mixed = check_answer(answer, ctx("статья 80", 1))
+    assert (mixed.numbers_found, mixed.numbers_total) == (1, 3)
+    assert mixed.to_json()["missing_by_line"] == {"0": ["1.5"], "2": ["1.5"]}
+
+
+def test_archived_misses_require_unambiguous_sources():
+    from app.checks import saved_number_checks
+
+    old = {"numbers_total": 2, "numbers_missing": ["14"]}
+    text = "14 [ст. 80]\n14 [ст. 115]"
+    assert saved_number_checks(text, old)["numbers_found"] is None
+    assert saved_number_checks(text, {"numbers_total": 2})["numbers_found"] is None
+    assert saved_number_checks("14 [ст. 80]", old)["numbers_found"] is None
+    assert saved_number_checks("14\n14", old)["numbers_found"] == 0
+    assert "numbers_found" not in old
+    # The per-line map, if available, is authoritative even for different scopes.
+    saved = dict(old, missing_by_line={"1": ["14"]})
+    assert saved_number_checks(text, saved)["numbers_found"] == 1

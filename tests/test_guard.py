@@ -123,6 +123,17 @@ def test_rubles_today_only_with_prices(tmp_path, clock):
     assert make_guard(tmp_path, clock).status()["rub_today"] is None
 
 
+@pytest.mark.parametrize("value", [None, "", "0", "false", "no", "unexpected"])
+def test_warmup_requires_explicit_opt_in(value):
+    env = {} if value is None else {"WARM_CACHE": value}
+    assert Settings.from_env(env).warm_cache is False
+
+
+@pytest.mark.parametrize("value", ["1", "True", " YES "])
+def test_warmup_explicit_opt_in(value):
+    assert Settings.from_env({"WARM_CACHE": value}).warm_cache is True
+
+
 def test_token_settings_from_env():
     s = Settings.from_env({})
     assert s.daily_token_budget == 300_000 and s.hourly_token_budget == 100_000
