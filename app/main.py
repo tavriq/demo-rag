@@ -6,6 +6,7 @@ trust) is handled by app.netutil according to TRUSTED_PROXY.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -175,6 +176,16 @@ def _load_retriever(settings: Settings) -> Retriever:
         mode=settings.search_mode,
         article_router=settings.article_router,
     )
+
+
+def _service_page() -> str:
+    # Keep the downloadable archive relative. The CDN may still hold the
+    # previous release at each unversioned static URL.
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for name in ("app.css", "entry.js", "records.js", "app.js"):
+        version = hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()[:12]
+        page = page.replace(f'="./{name}"', f'="/static/{name}?v={version}"')
+    return page.replace("<body>", "<body data-service>")
 
 
 def create_app(
@@ -439,12 +450,11 @@ def create_app(
             except Exception as exc:  # never take the app down because of the warm-up
                 log.warning("cache warm-up failed: %s", type(exc).__name__)
 
+    service_page = _service_page()
+
     @app.get("/", include_in_schema=False)
     def index_page():
-        # A plain copy of static/ is a self-contained, read-only archive.
-        # Only the application advertises a question endpoint.
-        page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        return HTMLResponse(page.replace('="./', '="/static/').replace("<body>", "<body data-service>"))
+        return HTMLResponse(service_page)
 
     @app.get("/api/health")
     def health():

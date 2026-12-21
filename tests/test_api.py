@@ -1,5 +1,7 @@
+import hashlib
 import json
 import re
+import shutil
 from dataclasses import replace
 
 import pytest
@@ -41,7 +43,7 @@ def test_page_has_no_external_resources(make_client):
     expected = [s["url"] for card in recordings()["examples"].values() for s in card["evidence"]]
     assert re.findall(r'<a [^>]*href="([^"]+)"', archive) == expected
     assert archive.count('rel="noopener noreferrer" target="_blank"') == len(expected)
-    assert 'src="/static/app.js"' in html
+    assert re.search(r'src="/static/app\.js\?v=[0-9a-f]{12}"', html)
     assert "Content-Security-Policy" in resp.headers
     assert "script-src 'self'" in resp.headers["Content-Security-Policy"]
     for asset in ("/static/entry.js", "/static/app.js", "/static/app.css"):
@@ -393,14 +395,37 @@ def test_archive_assets_and_service_are_separate(make_client, fake_llm_factory):
     assert archive.headers["Content-Security-Policy"] == policy
     assert "<body data-service>" in page and "data-service" not in static
     for name in ("app.js", "records.js", "entry.js", "app.css"):
-        assert f'="./{name}"' in static and f'="/static/{name}"' in page
+        assert f'="./{name}"' in static and f'="/static/{name}"' not in page
         asset = client.get(f"/static/{name}")
         assert asset.status_code == 200
+        version = hashlib.sha256(asset.content).hexdigest()[:12]
+        url = f"/static/{name}?v={version}"
+        assert page.count(f'="{url}"') == 1
+        assert client.get(url).content == asset.content
         assert asset.headers["Content-Security-Policy"] == policy
         if name.endswith(".js"):
             assert "javascript" in asset.headers["content-type"]
     assert all(f'href="#{key}"' in page for key in ("full", "partial", "refusal", "ask"))
     assert gateway.calls == []
+
+
+def test_new_release_avoids_stale_assets_without_changing_other_urls(make_client, tmp_path, monkeypatch):
+    from app.main import STATIC_DIR
+
+    assets = shutil.copytree(STATIC_DIR, tmp_path / "static")
+    monkeypatch.setattr("app.main.STATIC_DIR", assets)
+
+    def urls():
+        return dict(re.findall(r'="/static/([\w.]+)\?v=([0-9a-f]{12})"', make_client().get("/").text))
+
+    old = urls()
+    assert set(old) == {"app.css", "app.js", "entry.js", "records.js"}
+    for name in ("app.js", "app.css"):
+        with (assets / name).open("ab") as file:
+            file.write(b"\n/* next release */\n")
+    new = urls()
+    assert new.keys() == old.keys()
+    assert {name for name in old if old[name] != new[name]} == {"app.css", "app.js"}
 
 
 def test_mixed_answer_preserves_checks_and_links_in_stream_and_cache(make_client, fake_llm_factory):
