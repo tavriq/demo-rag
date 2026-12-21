@@ -299,12 +299,23 @@ def test_ipv6_clients_share_a_bucket_per_64(make_client):
     assert keys == {"2001:db8::/64"}
 
 
+def test_live_startup_does_not_spend_by_default(make_client, fake_llm_factory):
+    gen, gateway = fake_llm_factory(text="Ответ [ст. 115].", input_tokens=1000, output_tokens=100)
+    with make_client(generator=gen) as client:
+        assert client.get("/api/health").json()["mode"] == "live"
+        assert client.app.state.warmup_thread is None
+        assert client.get("/").status_code == 200
+        assert not gateway.calls
+        assert client.post("/api/ask", json={"question": "отпуск"}).status_code == 200
+        assert len(gateway.calls) == 1
+
+
 def test_warm_up_answers_examples_once(settings, retriever, clock, fake_llm_factory):
     from app.examples import ui_examples
 
     gen, gateway = fake_llm_factory(text="Ответ [ст. 115].", input_tokens=1000, output_tokens=100)
     guard = CostGuard(settings.guard_db, 300_000, 10, clock=clock)
-    app = create_app(settings=settings, retriever=retriever, generator=gen, guard=guard)
+    app = create_app(settings=replace(settings, warm_cache=True), retriever=retriever, generator=gen, guard=guard)
     examples = ui_examples()
     assert examples
     with TestClient(app) as client:
